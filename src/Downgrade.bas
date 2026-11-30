@@ -12,7 +12,8 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Private Const APP_TITLE As String = "xlsx-downgrade"
+Public Const XD_VERSION As String = "0.2.0"
+Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
 
@@ -238,7 +239,7 @@ Private Sub WriteReport(ByVal ws As Worksheet, ByVal rows As Collection, ByRef s
     Dim data() As Variant, i As Long, j As Long, r As Variant
 
     If target Is Nothing Then ws.Name = REPORT_SHEET
-    ws.Range("A1").Value = "xlsx-downgrade report"
+    ws.Range("A1").Value = "xlsx-downgrade " & XD_VERSION & " report"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 14
     ws.Range("A2").Value = "Source workbook": ws.Range("B2").Value = "'" & src.FullName

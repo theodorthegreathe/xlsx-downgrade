@@ -21,6 +21,8 @@ Public Function RunAllTests() As String
     TestLexer
     TestIfs
     TestConcat
+    TestSwitch
+    TestTextJoin
     TestOther
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
@@ -80,6 +82,34 @@ Private Sub TestConcat()
     Deferred "=CONCAT(myName)", "defined name"
     Deferred "=CONCAT(A1:Z100)", "cells (limit"
     Deferred "=CONCAT(Sheet1:Sheet3!A1)", "3-D"
+End Sub
+
+Private Sub TestSwitch()
+    Converted "=SWITCH(A1,1,""one"",2,""two"")", "=IF(A1=1,""one"",IF(A1=2,""two"",NA()))"
+    Converted "=_xlfn.SWITCH(A1,1,""one"",""other"")", "=IF(A1=1,""one"",""other"")"
+    Converted "=SWITCH(A1+B1,1,""x"",""y"")", "=IF((A1+B1)=1,""x"",""y"")"
+    Converted "=SWITCH(A1,B1>2,1,0)", "=IF(A1=(B1>2),1,0)"
+    Converted "=SWITCH(WEEKDAY(A1),1,""Sun"",7,""Sat"",""work"")", _
+              "=IF(WEEKDAY(A1)=1,""Sun"",IF(WEEKDAY(A1)=7,""Sat"",""work""))"
+    Converted "=1+SWITCH(A1,1,10,20)", "=1+IF(A1=1,10,20)"
+    Deferred "=SWITCH(RAND(),1,2)", "RAND"
+    Deferred "=SWITCH(A1,1)", "SWITCH: needs"
+End Sub
+
+Private Sub TestTextJoin()
+    Converted "=TEXTJOIN("","",FALSE,A1:A3)", "=A1&"",""&A2&"",""&A3"
+    Converted "=TEXTJOIN(""-"",,A1,B1)", "=A1&""-""&B1"
+    Converted "=_xlfn.TEXTJOIN("", "",TRUE,A1:A2,""x"")", _
+              "=MID(IF(A1="""","""","", ""&A1)&IF(A2="""","""","", ""&A2)&"", ""&""x"",3,32767)"
+    Converted "=TEXTJOIN(C1,TRUE,A1,B1)", _
+              "=MID(IF(A1="""","""",C1&A1)&IF(B1="""","""",C1&B1),LEN(C1)+1,32767)"
+    Converted "=TEXTJOIN("","",TRUE,A1)", "=A1&"""""
+    Converted "=TEXTJOIN("","",TRUE,"""",A1)", "=A1&"""""
+    Converted "=TEXTJOIN("""",TRUE,A1,B1)", "=A1&B1"
+    Converted "=TEXTJOIN("""""""",1,A1,B1)", "=MID(IF(A1="""","""",""""""""&A1)&IF(B1="""","""",""""""""&B1),2,32767)"
+    Deferred "=TEXTJOIN("","",D1,A1:A2)", "ignore_empty"
+    Deferred "=TEXTJOIN(A1:A2,TRUE,B1:B3)", "delimiter"
+    Deferred "=TEXTJOIN("","",TRUE,A:A)", "whole column"
 End Sub
 
 Private Sub TestOther()

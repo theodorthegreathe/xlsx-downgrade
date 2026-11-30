@@ -4,7 +4,7 @@ A VBA macro that rewrites formulas using functions introduced in Excel 2019 / Mi
 (`IFS`, `CONCAT`, ...) into equivalents that work in **Excel 2010 / 2013 / 2016** and LibreOffice,
 with no add-in or runtime dependency: the converted file is a normal workbook.
 
-> Status: **MVP** - `IFS` and `CONCAT` are converted; other new functions are reported.
+> Status: `IFS`, `SWITCH`, `CONCAT` and `TEXTJOIN` are converted; other new functions are reported.
 
 ## The problem
 
@@ -12,13 +12,30 @@ Newer Excel stores such functions with an `_xlfn.` prefix (e.g. `_xlfn.IFS(...)`
 Excel 2016 does not know them: the cell shows the last saved value until it recalculates,
 then `#NAME?`. Microsoft offers no fix for Excel 2016.
 
+## Installation (once)
+
+The macro is a single VBA module, `xlsx-downgrade.bas`, installed into your
+**Personal Macro Workbook** (`PERSONAL.XLSB`), so it is available in every workbook.
+
+1. Download `xlsx-downgrade.bas` from the [Releases](../../releases) page.
+2. If you have never used the Personal Macro Workbook, create it first:
+   **View → Macros → Record Macro**, set *Store macro in* to **Personal Macro Workbook**, **OK**,
+   then immediately **View → Macros → Stop Recording**.
+3. Press **Alt+F11** to open the VBA editor. In the *Project* pane, select **VBAProject (PERSONAL.XLSB)**.
+4. **File → Import File...** and choose `xlsx-downgrade.bas`. A module **XlsxDowngrade** appears.
+5. Close the VBA editor. When you close Excel, answer **Save** to the question about the Personal Macro Workbook.
+
+Optional: add a button via **File → Options → Quick Access Toolbar → Choose commands from: Macros →
+PERSONAL.XLSB!DowngradeActiveWorkbook → Add**.
+
+**Updating:** in the VBA editor, right-click the module **XlsxDowngrade → Remove** (answer *No* to
+exporting), then import the new `.bas` file.
+
 ## Usage
 
-1. Download `xlsx-downgrade.xlsm` from the [Releases](../../releases) page (or build it, see below)
-   and open it in Excel; allow macros.
-2. Open the workbook you want to convert and make it the active window.
-3. Press **Alt+F8**, choose **DowngradeActiveWorkbook**, **Run**.
-4. Choose:
+1. Open the workbook you want to convert and make it the active window.
+2. Press **Alt+F8**, choose **PERSONAL.XLSB!DowngradeActiveWorkbook**, **Run**.
+3. Choose:
    - **Yes - convert:** a copy `<name> (Excel 2016).xlsx` is created next to the original and
      converted. A **Downgrade report** sheet is added to the copy. The original is never changed.
    - **No - dry run:** nothing is changed; the report opens in a new workbook.
@@ -30,7 +47,10 @@ The report lists every affected cell: original formula, new formula, or why it w
 | Function | Rewritten as | Not converted (reported instead) |
 |---|---|---|
 | `IFS(c1,v1,c2,v2,...)` | `IF(c1,v1,IF(c2,v2,NA()))`; a final `TRUE` condition becomes the plain value | odd number of arguments |
+| `SWITCH(x,v1,r1,...,default)` | `IF(x=v1,r1,IF(...,default))`, `NA()` without default | `x` using `RAND`/`RANDBETWEEN` (it is repeated in each `IF`) |
 | `CONCAT(a, A1:B2, ...)` | `a&A1&B1&A2&B2` (ranges expanded cell by cell, row by row, as CONCAT does) | whole columns/rows, ranges over 200 cells, table references, defined names, arguments that may return several values (e.g. `CONCAT(IF(A1:A9>0,B1:B9,""))`) |
+| `TEXTJOIN(d,FALSE,A1:A3)` | `A1&d&A2&d&A3` | as for `CONCAT`; also a multi-cell delimiter |
+| `TEXTJOIN(d,TRUE,A1:A3)` | `MID(IF(A1="","",d&A1)&IF(A2="","",d&A2)&...,LEN(d)+1,32767)` | as above; also `ignore_empty` taken from a cell |
 
 A cell is only changed when *all* new functions in it can be converted. Results longer than
 8192 characters, nested deeper than 64 levels, or array formulas longer than 255 characters
@@ -41,10 +61,8 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
 
 ## Roadmap
 
-0. **MVP** *(done)*: `IFS`, `CONCAT`, report sheet with statistics, dry run, works on a copy.
-1. **Excel 2016 parity**: `SWITCH`, `TEXTJOIN`, `MAXIFS`, `MINIFS`.
-   - `TEXTJOIN` with expandable ranges needs no UDF, e.g.
-     `TEXTJOIN(",",TRUE,A1:A3)` -> `MID(IF(A1="","",","&A1)&IF(A2="","",","&A2)&IF(A3="","",","&A3),2,32767)`.
+0. **MVP** *(done, 0.1)*: `IFS`, `CONCAT`, report sheet with statistics, dry run, works on a copy.
+1. **Excel 2016 parity**: `SWITCH` and `TEXTJOIN` *(done, 0.2)*; `MAXIFS`, `MINIFS`.
    - `MAXIFS`/`MINIFS` with literal criteria -> `AGGREGATE(14/15,6,range/((crit_range="x")*...),1)`;
      criteria from cells or with wildcards are reported.
    - Array formulas over 255 characters (write a short placeholder, then `Range.Replace` the pieces in).
@@ -54,17 +72,30 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
    `TEXTSPLIT`, ...) stays reported with an explanation.
 3. **Coverage beyond cells**: formulas in defined names, conditional formatting and data
    validation; removing the hidden `_xlfn.*` names Excel 2016 leaves behind.
+4. **Add-in packaging** *(low priority)*: an `.xlam` with its own ribbon button, as an
+   alternative to the `.bas` (downloaded add-ins must be unblocked once; some IT policies block them).
+5. **Excel 2007 target** *(last, feasible)*: a selectable target level. Mostly mechanical:
+   - Excel 2010 "dotted" names -> legacy names (`STDEV.S` -> `STDEV`, `PERCENTILE.INC` -> `PERCENTILE`,
+     `RANK.EQ` -> `RANK`, `NORM.DIST` -> `NORMDIST`, ...).
+   - Excel 2013 functions with formula equivalents: `IFNA(x,y)` -> `IF(ISNA(x),y,x)`, `XOR`, `DAYS`,
+     `ISOWEEKNUM`, `CEILING.MATH`/`FLOOR.MATH` (common cases), `BITAND`, ...
+   - `AGGREGATE` does not exist in 2007, so `MAXIFS`/`MINIFS` would need `MAX(IF(...))` array
+     formulas instead.
+   - Reported, not converted: `NETWORKDAYS.INTL`/`WORKDAY.INTL` with custom weekends, `FORMULATEXT`,
+     `SHEET`/`SHEETS`, web functions. File features (slicers, sparklines, new chart types) are out of scope.
 
 ## Development
 
-The VBA source lives in [`src/`](src) as plain-text `.bas` modules; the `.xlsm` is a build output.
+The VBA source lives in [`src/`](src) as plain-text `.bas` modules.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build\build.ps1 -Test -EnableVbaAccess
 ```
 
-builds `dist\xlsx-downgrade.xlsm`, runs the unit tests (`Tests.bas`) and an end-to-end
-conversion of a generated sample workbook in the installed Excel. `-EnableVbaAccess`
+- merges the converter modules into the release file `dist\xlsx-downgrade.bas` (without tests),
+- builds `dist\xlsx-downgrade.xlsm` from that file plus `Tests.bas`,
+- runs the unit tests and an end-to-end conversion of a generated sample workbook in the
+  installed Excel. The release file is therefore exactly the tested code. `-EnableVbaAccess`
 temporarily enables *Trust access to the VBA project object model* (needed to import modules)
 and restores the previous setting afterwards.
 

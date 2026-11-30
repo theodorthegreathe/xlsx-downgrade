@@ -7,8 +7,11 @@ Attribute VB_Name = "FormulaRewriter"
 ' made of older functions. Works on formula text only; no workbook access.
 '
 ' Rules implemented:
-'   IFS(c1,v1,c2,v2,...)  ->  IF(c1,v1,IF(c2,v2,...,NA()))
-'   CONCAT(a,b,A1:B2)     ->  a&b&A1&B1&A2&B2
+'   IFS(c1,v1,c2,v2,...)        ->  IF(c1,v1,IF(c2,v2,...,NA()))
+'   SWITCH(x,v1,r1,v2,r2,def)   ->  IF(x=v1,r1,IF(x=v2,r2,def))
+'   CONCAT(a,b,A1:B2)           ->  a&b&A1&B1&A2&B2
+'   TEXTJOIN(d,FALSE,A1:A3)     ->  A1&d&A2&d&A3
+'   TEXTJOIN(d,TRUE,A1:A3)      ->  MID(IF(A1="","",d&A1)&...,LEN(d)+1,32767)
 '
 Option Explicit
 
@@ -30,7 +33,10 @@ Private Const UNSUPPORTED As String = "|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|TEXTJOIN
     "|REGEXREPLACE|TRIMRANGE|FIELDVALUE|TRANSLATE|DETECTLANGUAGE|COPILOT|"
 
 ' Functions that have a rewrite rule here
-Private Const HANDLED As String = "|IFS|CONCAT|"
+Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|"
+
+' Functions returning a different value on every evaluation (must not be repeated)
+Private Const RANDOM_FUNCS As String = "|RAND|RANDBETWEEN|RANDARRAY|"
 
 ' Functions that reduce range arguments to a single value
 Private Const REDUCERS As String = "|SUM|SUMIF|SUMIFS|SUMPRODUCT|PRODUCT|COUNT|COUNTA|COUNTBLANK" & _
@@ -189,9 +195,11 @@ End Function
 
 Private Function ApplyRule(ByVal name As String, args() As String, ByVal n As Long) As String
     Select Case BaseName(name)
-    Case "IFS":    ApplyRule = RuleIfs(name, args, n)
-    Case "CONCAT": ApplyRule = RuleConcat(name, args, n)
-    Case Else:     ApplyRule = RebuildCall(name, args, n)
+    Case "IFS":      ApplyRule = RuleIfs(name, args, n)
+    Case "SWITCH":   ApplyRule = RuleSwitch(name, args, n)
+    Case "CONCAT":   ApplyRule = RuleConcat(name, args, n)
+    Case "TEXTJOIN": ApplyRule = RuleTextJoin(name, args, n)
+    Case Else:       ApplyRule = RebuildCall(name, args, n)
     End Select
 End Function
 
@@ -231,14 +239,166 @@ Private Function RuleIfs(ByVal name As String, args() As String, ByVal n As Long
     RuleIfs = tail
 End Function
 
+' SWITCH(x,v1,r1,...,[default]) -> IF(x=v1,r1,IF(...,default or NA()))
+' x is repeated in every IF, so expressions with random functions are deferred.
+Private Function RuleSwitch(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim x As String, tail As String, p As Long, pairs As Long, v As String, tt() As FToken, cnt As Long, j As Long
+
+    If n < 3 Then
+        AddReason "SWITCH: needs an expression and at least one value/result pair, found " & n & " argument(s)"
+        RuleSwitch = RebuildCall(name, args, n)
+        Exit Function
+    End If
+    x = TrimWs(args(1))
+    cnt = Tokenize(x, tt)
+    For j = 1 To cnt
+        If tt(j).Kind = TK_FUNC Then
+            If InStr(RANDOM_FUNCS, "|" & BaseName(tt(j).Text) & "|") > 0 Then
+                AddReason "SWITCH: the tested expression uses " & BaseName(tt(j).Text) & _
+                          ", which would give a different value in each IF"
+                RuleSwitch = RebuildCall(name, args, n)
+                Exit Function
+            End If
+        End If
+    Next
+    For p = 2 To n
+        If TrimWs(args(p)) = "" And (p Mod 2 = 0) And p < n Then
+            AddReason "SWITCH: empty value to compare with"
+            RuleSwitch = RebuildCall(name, args, n)
+            Exit Function
+        End If
+    Next
+    If x = "" Or Not IsAtomic(x) Then x = "(" & x & ")"
+
+    pairs = (n - 1) \ 2
+    If (n - 1) Mod 2 = 1 Then
+        tail = TrimWs(args(n))           ' default
+        If tail = "" Then tail = "0"
+    Else
+        tail = "NA()"
+    End If
+    For p = pairs To 1 Step -1
+        v = TrimWs(args(2 * p))
+        If Not IsAtomic(v) Then v = "(" & v & ")"
+        tail = "IF(" & x & "=" & v & "," & args(2 * p + 1) & "," & tail & ")"
+    Next
+    RuleSwitch = tail
+End Function
+
 ' CONCAT(...) -> chain of "&". Ranges are expanded cell by cell, row by row.
 ' Arguments that could produce several values (array expressions, whole
 ' columns, names, tables) cannot be expanded at conversion time and are deferred.
 Private Function RuleConcat(ByVal name As String, args() As String, ByVal n As Long) As String
-    Dim k As Long, t As String, tt() As FToken, cnt As Long
-    Dim pieces As New Collection, problem As String, r As RefInfo, cell As Variant, out As String
+    Dim pieces As New Collection, problem As String, k As Long, out As String
 
-    For k = 1 To n
+    problem = CollectPieces(args, 1, n, pieces)
+    If problem <> "" Then
+        AddReason "CONCAT: " & problem
+        RuleConcat = RebuildCall(name, args, n)
+        Exit Function
+    End If
+
+    Select Case pieces.Count
+    Case 0
+        out = """"""
+    Case 1
+        out = pieces(1)
+        If Left$(out, 1) <> """" Then out = out & "&"""""   ' CONCAT always returns text
+    Case Else
+        For k = 1 To pieces.Count
+            If k > 1 Then out = out & "&"
+            out = out & pieces(k)
+        Next
+    End Select
+    RuleConcat = out
+End Function
+
+' TEXTJOIN(delimiter, ignore_empty, text1, ...). Ranges are expanded like in CONCAT.
+'   ignore_empty FALSE: p1&d&p2&d&p3
+'   ignore_empty TRUE:  MID(IF(p1="","",d&p1)&IF(p2="","",d&p2)...,LEN(d)+1,32767)
+Private Function RuleTextJoin(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim pieces As New Collection, problem As String, k As Long, out As String
+    Dim d As String, ign As String, ignoreEmpty As Boolean, tt() As FToken, cnt As Long, start As String
+
+    If n < 3 Then
+        problem = "needs a delimiter, ignore_empty and at least one text argument"
+    Else
+        d = TrimWs(args(1))
+        If d = "" Then d = """"""
+        cnt = Tokenize(d, tt)
+        If MayReturnArray(tt, cnt) Then
+            problem = "delimiter " & d & " may contain several values"
+        ElseIf Not IsAtomic(d) Then
+            d = "(" & d & ")"
+        End If
+
+        ign = UCase$(TrimWs(args(2)))
+        If ign = "" Or ign = "FALSE" Or ign = "0" Then
+            ignoreEmpty = False
+        ElseIf ign = "TRUE" Or (ign Like "#*" And Not ign Like "*[!0-9.]*" And Val(ign) <> 0) Then
+            ignoreEmpty = True
+        Else
+            problem = "ignore_empty (" & TrimWs(args(2)) & ") must be TRUE or FALSE written in the formula"
+        End If
+    End If
+    If problem = "" Then problem = CollectPieces(args, 3, n, pieces)
+    If problem <> "" Then
+        AddReason "TEXTJOIN: " & problem
+        RuleTextJoin = RebuildCall(name, args, n)
+        Exit Function
+    End If
+
+    If ignoreEmpty Then
+        ' empty literals contribute nothing at all
+        For k = pieces.Count To 1 Step -1
+            If pieces(k) = """""" Then pieces.Remove k
+        Next
+    End If
+
+    If pieces.Count = 0 Then
+        RuleTextJoin = """"""
+    ElseIf pieces.Count = 1 Then
+        out = pieces(1)
+        If Left$(out, 1) <> """" Then out = out & "&"""""
+        RuleTextJoin = out
+    ElseIf d = """""" Then
+        For k = 1 To pieces.Count                 ' empty delimiter: plain concatenation
+            If k > 1 Then out = out & "&"
+            out = out & pieces(k)
+        Next
+        RuleTextJoin = out
+    ElseIf Not ignoreEmpty Then
+        For k = 1 To pieces.Count
+            If k > 1 Then out = out & "&" & d & "&"
+            out = out & pieces(k)
+        Next
+        RuleTextJoin = out
+    Else
+        For k = 1 To pieces.Count
+            If k > 1 Then out = out & "&"
+            If IsKnownNonEmpty(pieces(k)) Then
+                out = out & d & "&" & pieces(k)
+            Else
+                out = out & "IF(" & pieces(k) & "="""",""""," & d & "&" & pieces(k) & ")"
+            End If
+        Next
+        If Left$(d, 1) = """" Then
+            start = CStr(Len(Replace(Mid$(d, 2, Len(d) - 2), """""", """")) + 1)
+        Else
+            start = "LEN(" & d & ")+1"
+        End If
+        RuleTextJoin = "MID(" & out & "," & start & ",32767)"
+    End If
+End Function
+
+' Turns arguments first..n into "&"-ready pieces, expanding ranges cell by cell.
+' Returns "" on success, otherwise the reason why the arguments cannot be expanded.
+Private Function CollectPieces(args() As String, ByVal first As Long, ByVal n As Long, _
+                               ByVal pieces As Collection) As String
+    Dim k As Long, t As String, tt() As FToken, cnt As Long
+    Dim problem As String, r As RefInfo, cell As Variant
+
+    For k = first To n
         t = TrimWs(args(k))
         If t <> "" Then
             cnt = Tokenize(t, tt)
@@ -286,30 +446,24 @@ Private Function RuleConcat(ByVal name As String, args() As String, ByVal n As L
             If problem <> "" Then Exit For
         End If
     Next
-
-    If problem <> "" Then
-        AddReason "CONCAT: " & problem
-        RuleConcat = RebuildCall(name, args, n)
-        Exit Function
-    End If
-
-    Select Case pieces.Count
-    Case 0
-        out = """"""
-    Case 1
-        out = pieces(1)
-        If Left$(out, 1) <> """" Then out = out & "&"""""   ' CONCAT always returns text
-    Case Else
-        For k = 1 To pieces.Count
-            If k > 1 Then out = out & "&"
-            out = out & pieces(k)
-        Next
-    End Select
-    RuleConcat = out
+    CollectPieces = problem
 End Function
 
 ' ---------------------------------------------------------------------------
 ' Helpers
+
+' A literal piece that can never be empty text (number, TRUE/FALSE, non-empty string).
+Private Function IsKnownNonEmpty(ByVal piece As String) As Boolean
+    Dim tt() As FToken, cnt As Long
+    cnt = Tokenize(piece, tt)
+    If cnt <> 1 Then Exit Function
+    Select Case tt(1).Kind
+    Case TK_NUMBER, TK_BOOL
+        IsKnownNonEmpty = True
+    Case TK_STRING
+        IsKnownNonEmpty = (piece <> """""")
+    End Select
+End Function
 
 ' True if the expression contains a multi-cell reference, name or array that
 ' is not inside a function reducing it to a single value (SUM, COUNTIF, ...).
