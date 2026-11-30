@@ -4,7 +4,8 @@ A VBA macro that rewrites formulas using functions introduced in Excel 2019 / Mi
 (`IFS`, `CONCAT`, ...) into equivalents that work in **Excel 2010 / 2013 / 2016** and LibreOffice,
 with no add-in or runtime dependency: the converted file is a normal workbook.
 
-> Status: `IFS`, `SWITCH`, `CONCAT` and `TEXTJOIN` are converted; other new functions are reported.
+> Status: `IFS`, `SWITCH`, `CONCAT`, `TEXTJOIN`, `MAXIFS` and `MINIFS` are converted;
+> other new functions are reported.
 
 ## The problem
 
@@ -51,10 +52,22 @@ The report lists every affected cell: original formula, new formula, or why it w
 | `CONCAT(a, A1:B2, ...)` | `a&A1&B1&A2&B2` (ranges expanded cell by cell, row by row, as CONCAT does) | whole columns/rows, ranges over 200 cells, table references, defined names, arguments that may return several values (e.g. `CONCAT(IF(A1:A9>0,B1:B9,""))`) |
 | `TEXTJOIN(d,FALSE,A1:A3)` | `A1&d&A2&d&A3` | as for `CONCAT`; also a multi-cell delimiter |
 | `TEXTJOIN(d,TRUE,A1:A3)` | `MID(IF(A1="","",d&A1)&IF(A2="","",d&A2)&...,LEN(d)+1,32767)` | as above; also `ignore_empty` taken from a cell |
+| `MAXIFS(m,r,"Prague",s,">5")` | `IFERROR(AGGREGATE(14,6,m/(ISNUMBER(m)*(r="Prague")*ISNUMBER(s)*(s>5)),1),0)` | criteria from cells or calculated (`D1`, `">"&D1`), wildcards (`*`, `?`, `~`), dates written as text, text comparisons (`">b"`), ranges of different sizes |
+| `MINIFS(...)` | the same with `AGGREGATE(15,...)` | as for `MAXIFS` |
 
 A cell is only changed when *all* new functions in it can be converted. Results longer than
-8192 characters, nested deeper than 64 levels, or array formulas longer than 255 characters
-are reported instead of written.
+8192 characters or nested deeper than 64 levels are reported instead of written.
+
+**Array formulas** (Ctrl+Shift+Enter) are rewritten too. Excel's VBA accepts at most 255
+characters for them, counted in the internal R1C1 form, which is longer than what you see.
+Longer ones are entered as a placeholder name and then filled in with find-and-replace, in
+pieces of at most 255 characters.
+
+Approximations to be aware of:
+- `MAXIFS`/`MINIFS`: error values in the ranges are skipped instead of returned; a numeric
+  criterion such as `5` matches only numbers, not the text `"5"`. Whole-column ranges work,
+  but are slower than in `MAXIFS`.
+- `CONCAT`/`TEXTJOIN`: expanded ranges are fixed (see below).
 
 Note: an expanded range is fixed. If rows are later inserted inside it, the new cells are
 not included automatically (unlike the original `CONCAT(A1:A10)`).
@@ -62,10 +75,9 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
 ## Roadmap
 
 0. **MVP** *(done, 0.1)*: `IFS`, `CONCAT`, report sheet with statistics, dry run, works on a copy.
-1. **Excel 2016 parity**: `SWITCH` and `TEXTJOIN` *(done, 0.2)*; `MAXIFS`, `MINIFS`.
-   - `MAXIFS`/`MINIFS` with literal criteria -> `AGGREGATE(14/15,6,range/((crit_range="x")*...),1)`;
-     criteria from cells or with wildcards are reported.
-   - Array formulas over 255 characters (write a short placeholder, then `Range.Replace` the pieces in).
+1. **Excel 2016 parity** *(done)*: `SWITCH`, `TEXTJOIN` (0.2); `MAXIFS`, `MINIFS`, array formulas
+   over 255 characters (0.3).
+   - Possible extension: criteria written as `">"&D1` (common with dates).
 2. **Newer functions**: simple `XLOOKUP` (exact match, single column) ->
    `IFERROR(INDEX(...,MATCH(...,0)),if_not_found)`; exact-match `XMATCH` -> `MATCH(...,0)`;
    `SINGLE` / `@` -> plain reference. Everything else (`LET`, `FILTER`, `UNIQUE`, `SORT`,

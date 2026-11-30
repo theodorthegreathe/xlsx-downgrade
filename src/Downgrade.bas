@@ -12,7 +12,7 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.2.1"
+Public Const XD_VERSION As String = "0.3.0"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
@@ -180,19 +180,30 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
 
     st = DowngradeFormula(f, nf, note)
     If st = DG_UNCHANGED Then Exit Sub
-    If st = DG_CONVERTED And isArr And Len(nf) > 255 Then
-        st = DG_DEFERRED
-        note = "array formula would exceed the 255-character limit for array formulas"
+    Dim first As String, ph() As String, rep() As String, problem As String
+    If st = DG_CONVERTED And isArr Then
+        If PlanArrayEntry(nf, first, ph, rep) < 0 Then
+            st = DG_DEFERRED
+            note = "array formula is longer than 255 characters and cannot be split for entry"
+        End If
     End If
 
     If st = DG_CONVERTED And doWrite Then
-        On Error Resume Next
-        If isArr Then area.FormulaArray = nf Else c.Formula = nf
-        If Err.Number <> 0 Then
-            st = DG_FAILED
-            note = "Excel rejected the new formula: " & Err.Description
+        If isArr Then
+            problem = WriteArrayFormula(area, nf)
+            If problem <> "" Then
+                If WriteArrayFormula(area, f) <> "" Then problem = problem & " (the original formula could not be restored)"
+            End If
+        Else
+            On Error Resume Next
+            c.Formula = nf
+            If Err.Number <> 0 Then problem = Err.Description
+            On Error GoTo 0
         End If
-        On Error GoTo 0
+        If problem <> "" Then
+            st = DG_FAILED
+            note = "Excel rejected the new formula: " & problem
+        End If
     End If
 
     Select Case st
@@ -203,6 +214,36 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
     If st = DG_DEFERRED Then nf = ""
     rows.Add Array(ws.Name, addr, StatusLabel(st, doWrite), f, nf, note)
 End Sub
+
+' Enters an array formula of any length (FormulaArray itself takes at most 255
+' characters): a short first version with placeholders, then Range.Replace.
+' Returns "" on success, otherwise a description of the problem.
+Private Function WriteArrayFormula(ByVal area As Range, ByVal f As String) As String
+    Dim first As String, ph() As String, rep() As String, n As Long, k As Long
+
+    On Error Resume Next
+    area.FormulaArray = f                    ' works when short enough
+    If Err.Number = 0 Then Exit Function
+    On Error GoTo 0
+
+    n = PlanArrayEntry(f, first, ph, rep)
+    If n < 0 Then
+        WriteArrayFormula = "array formula cannot be split for entry"
+        Exit Function
+    End If
+    On Error GoTo Failed
+    area.FormulaArray = first
+    For k = 1 To n
+        area.Replace What:=ph(k), Replacement:=rep(k), LookAt:=xlPart, SearchOrder:=xlByRows, _
+                     MatchCase:=False, SearchFormat:=False, ReplaceFormat:=False
+    Next
+    If InStr(1, area.Cells(1, 1).FormulaArray, "xdph_", vbTextCompare) > 0 Or Not area.Cells(1, 1).HasArray Then
+        WriteArrayFormula = "long array formula could not be completed"
+    End If
+    Exit Function
+Failed:
+    WriteArrayFormula = Err.Description
+End Function
 
 Private Function StatusLabel(ByVal st As Long, ByVal doWrite As Boolean) As String
     Select Case st

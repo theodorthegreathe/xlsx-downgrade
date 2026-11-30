@@ -165,14 +165,36 @@ try {
             @('A10', "=_xlfn.SWITCH('My, sheet'!B3,`"a`",1,`"b`",2)",                                '#N/A',  $false),
             @('A11', "=_xlfn.TEXTJOIN(`"-`",TRUE,'My, sheet'!C1:C3)",                                'x-y',   $false),
             @('A12', "=_xlfn.TEXTJOIN(`"-`",FALSE,'My, sheet'!C1:C3)",                               'x--y',  $false),
-            @('A13', "=_xlfn.TEXTJOIN(`", `",TRUE,'My, sheet'!B1:B3,`"z`")",                         'a, b, c, z', $false)
+            @('A13', "=_xlfn.TEXTJOIN(`", `",TRUE,'My, sheet'!B1:B3,`"z`")",                         'a, b, c, z', $false),
+            @('A15', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"<>b`")",                   '5',     $false),
+            @('A16', "=_xlfn.MINIFS('My, sheet'!A1:A3,'My, sheet'!A1:A3,`">0`")",                    '2',     $false),
+            @('A17', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"zzz`")",                   '0',     $false),
+            @('A18', "=_xlfn.MINIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"A`",'My, sheet'!A1:A3,`">=5`")", '5', $false),
+            @('A19', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"a*`")",                    '#NAME?', $false)
         )
+        # A long array formula: as long as Excel still accepts for entry (CHOOSE( is a
+        # stand-in for _xlfn.IFS(, patched in the file below), so that the converted IF
+        # chain exceeds the limit. Thresholds t = N-1..0 give t+1; values 5,2,0.
+        $sep = $xl.International(5)
+        $longCase = $null
+        foreach ($n in 12..3) {
+            $pairs = (($n - 1)..0 | ForEach-Object { "'My, sheet'!A1:A3>$_$sep$($_ + 1)" }) -join $sep
+            $f = "=SUM(CHOOSE($pairs${sep}TRUE${sep}0))"
+            try { $main.Range('A14').FormulaArray = $f } catch { continue }
+            $expected = [math]::Min(5, $n) + [math]::Min(2, $n)
+            $longCase = @('A14', $f, "$expected", $true)
+            Write-Host "  long array test formula: $n pairs, $($f.Length) characters"
+            break
+        }
+        if (-not $longCase) { throw 'test setup: no long array formula could be entered' }
+        $cases += , $longCase
         foreach ($c in $cases) {
             if ($c[3]) { $main.Range($c[0]).FormulaArray = $c[1] } else { $main.Range($c[0]).Formula = $c[1] }
         }
         $s.SaveAs($sample, 51)   # 51 = xlOpenXMLWorkbook (.xlsx)
         $s.Close($false)
         Set-FormulaTextInPackage -Path $sample -Find 'REPLACE(' -Replace '_xlfn.IFS('
+        Set-FormulaTextInPackage -Path $sample -Find 'CHOOSE(' -Replace '_xlfn.IFS('
 
         $summary = $xl.Run("$macroWb!DowngradeFile", $sample, $false)
         Write-Host "End-to-end: $($summary -replace "`r?`n", ' | ')"
@@ -185,7 +207,8 @@ try {
             $cell = $m.Range($c[0])
             $ok = ($cell.Text -eq $c[2])
             if (-not $ok) { $failed = $true }
-            Write-Host ("  {0} {1}: {2,-8} {3}" -f ($(if ($ok) { 'ok  ' } else { 'FAIL' })), $c[0], $cell.Text, $cell.Formula)
+            $shown = if ($c[3]) { "{" + $cell.FormulaArray + "}  (" + $cell.FormulaArray.Length + " chars)" } else { $cell.Formula }
+            Write-Host ("  {0} {1}: {2,-8} {3}" -f ($(if ($ok) { 'ok  ' } else { 'FAIL' })), $c[0], $cell.Text, $shown)
         }
         $report = $cw.Worksheets.Item('Downgrade report')
         Write-Host ("  report sheet: converted={0}, not converted={1}" -f $report.Range('B6').Text, $report.Range('B7').Text)

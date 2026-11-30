@@ -12,6 +12,11 @@ Attribute VB_Name = "FormulaRewriter"
 '   CONCAT(a,b,A1:B2)           ->  a&b&A1&B1&A2&B2
 '   TEXTJOIN(d,FALSE,A1:A3)     ->  A1&d&A2&d&A3
 '   TEXTJOIN(d,TRUE,A1:A3)      ->  MID(IF(A1="","",d&A1)&...,LEN(d)+1,32767)
+'   MAXIFS(m,r1,c1,...)         ->  IFERROR(AGGREGATE(14,6,m/(ISNUMBER(m)*(cond1)*...),1),0)
+'   MINIFS(m,r1,c1,...)         ->  the same with AGGREGATE(15,...)
+'
+' Also: PlanArrayEntry splits array formulas longer than 255 characters into
+' a short first formula plus replacements (see Downgrade.WriteArrayFormula).
 '
 Option Explicit
 
@@ -33,7 +38,11 @@ Private Const UNSUPPORTED As String = "|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|TEXTJOIN
     "|REGEXREPLACE|TRIMRANGE|FIELDVALUE|TRANSLATE|DETECTLANGUAGE|COPILOT|"
 
 ' Functions that have a rewrite rule here
-Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|"
+Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|MAXIFS|MINIFS|"
+
+' Array formula entry (Range.FormulaArray) accepts at most this many characters
+Public Const ARRAY_FORMULA_LIMIT As Long = 255
+Private Const PLACEHOLDER_STEM As String = "xdph_"
 
 ' Functions returning a different value on every evaluation (must not be repeated)
 Private Const RANDOM_FUNCS As String = "|RAND|RANDBETWEEN|RANDARRAY|"
@@ -47,6 +56,9 @@ Private Const REDUCERS As String = "|SUM|SUMIF|SUMIFS|SUMPRODUCT|PRODUCT|COUNT|C
 
 Private m_reasons As Collection
 Private m_names As Variant
+Private m_phCount As Long
+Private m_ph() As String
+Private m_rep() As String
 
 ' Converts one formula (including the leading "=").
 ' Returns DG_UNCHANGED, DG_CONVERTED or DG_DEFERRED; newFormula receives the
@@ -199,6 +211,8 @@ Private Function ApplyRule(ByVal name As String, args() As String, ByVal n As Lo
     Case "SWITCH":   ApplyRule = RuleSwitch(name, args, n)
     Case "CONCAT":   ApplyRule = RuleConcat(name, args, n)
     Case "TEXTJOIN": ApplyRule = RuleTextJoin(name, args, n)
+    Case "MAXIFS":   ApplyRule = RuleMaxMinIfs(name, args, n, True)
+    Case "MINIFS":   ApplyRule = RuleMaxMinIfs(name, args, n, False)
     Case Else:       ApplyRule = RebuildCall(name, args, n)
     End Select
 End Function
@@ -389,6 +403,247 @@ Private Function RuleTextJoin(ByVal name As String, args() As String, ByVal n As
         End If
         RuleTextJoin = "MID(" & out & "," & start & ",32767)"
     End If
+End Function
+
+' MAXIFS/MINIFS -> AGGREGATE(14/15, 6, m/(ISNUMBER(m)*(cond1)*...), 1) in IFERROR(...,0).
+' Dividing by FALSE gives #DIV/0!, which option 6 ignores, so only matching cells
+' count; ISNUMBER skips blanks and text like MAXIFS does; no match gives 0 like
+' MAXIFS. AGGREGATE evaluates the array itself, so no array formula is needed.
+Private Function RuleMaxMinIfs(ByVal name As String, args() As String, ByVal n As Long, _
+                               ByVal isMax As Boolean) As String
+    Dim fn As String, m As String, factors As String, p As Long, problem As String
+    Dim r As String, cond As String, crit As String
+
+    fn = IIf(isMax, "MAXIFS", "MINIFS")
+    If n < 3 Or (n Mod 2) = 0 Then
+        problem = "needs a range and criteria_range/criteria pairs, found " & n & " argument(s)"
+    ElseIf TrimWs(args(1)) = "" Then
+        problem = "empty range argument"
+    Else
+        m = Operand(args(1))
+        factors = "ISNUMBER(" & m & ")"
+        For p = 1 To (n - 1) \ 2
+            r = TrimWs(args(2 * p))
+            crit = TrimWs(args(2 * p + 1))
+            If r = "" Then
+                problem = "empty criteria range"
+            ElseIf Not SameShape(TrimWs(args(1)), r) Then
+                problem = "ranges " & TrimWs(args(1)) & " and " & r & " have different sizes"
+            Else
+                cond = CriterionCondition(Operand(r), crit, problem)
+            End If
+            If problem <> "" Then Exit For
+            factors = factors & "*" & cond
+        Next
+    End If
+    If problem <> "" Then
+        AddReason fn & ": " & problem
+        RuleMaxMinIfs = RebuildCall(name, args, n)
+        Exit Function
+    End If
+    RuleMaxMinIfs = "IFERROR(AGGREGATE(" & IIf(isMax, 14, 15) & ",6," & m & "/(" & factors & "),1),0)"
+End Function
+
+' Condition equivalent to a COUNTIFS-style criterion written in the formula.
+' Criteria whose meaning is only known when the formula runs are refused.
+Private Function CriterionCondition(ByVal r As String, ByVal crit As String, ByRef problem As String) As String
+    Dim tt() As FToken, cnt As Long, s As String, op As String, v As String
+
+    If crit = "" Then
+        problem = "empty criterion"
+        Exit Function
+    End If
+    cnt = Tokenize(crit, tt)
+    If cnt <> 1 Then
+        problem = "criterion " & crit & " is calculated; its comparison is only known when the formula runs"
+        Exit Function
+    End If
+    Select Case tt(1).Kind
+    Case TK_NUMBER
+        CriterionCondition = "(" & r & "=" & crit & ")"
+        Exit Function
+    Case TK_BOOL
+        CriterionCondition = "(" & r & "=" & UCase$(crit) & ")"
+        Exit Function
+    Case TK_STRING
+        ' handled below
+    Case TK_REF
+        problem = "criterion comes from " & crit & "; its operator and wildcards are only known when the formula runs"
+        Exit Function
+    Case Else
+        problem = "unsupported criterion " & crit
+        Exit Function
+    End Select
+
+    s = Replace(Mid$(crit, 2, Len(crit) - 2), """""", """")
+    If Left$(s, 2) = ">=" Or Left$(s, 2) = "<=" Or Left$(s, 2) = "<>" Then
+        op = Left$(s, 2)
+    ElseIf Left$(s, 1) = "=" Or Left$(s, 1) = ">" Or Left$(s, 1) = "<" Then
+        op = Left$(s, 1)
+    End If
+    v = Mid$(s, Len(op) + 1)
+
+    If op = "" Or op = "=" Or op = "<>" Then
+        If op = "" Then op = "="
+        If v Like "*[*?~]*" Then
+            problem = "criterion " & crit & " contains wildcards (*, ?, ~)"
+        ElseIf IsPlainNumber(v) Then
+            CriterionCondition = "(" & r & op & v & ")"
+        ElseIf UCase$(v) = "TRUE" Or UCase$(v) = "FALSE" Then
+            CriterionCondition = "(" & r & op & UCase$(v) & ")"
+        ElseIf v Like "*#*" Then
+            problem = "criterion " & crit & " may be read as a date, time or number by Excel"
+        Else
+            CriterionCondition = "(" & r & op & """" & Replace(v, """", """""") & """)"
+        End If
+    Else
+        If IsPlainNumber(v) Then
+            ' COUNTIFS-style comparisons only consider numbers (text would compare as larger)
+            CriterionCondition = "ISNUMBER(" & r & ")*(" & r & op & v & ")"
+        Else
+            problem = "criterion " & crit & " compares text or dates; only numeric comparisons are converted"
+        End If
+    End If
+End Function
+
+Private Function IsPlainNumber(ByVal v As String) As Boolean
+    Dim t As String
+    t = v
+    If Left$(t, 1) = "-" Then t = Mid$(t, 2)
+    If t = "" Or t = "." Then Exit Function
+    If t Like "*[!0-9.]*" Then Exit Function
+    IsPlainNumber = (Len(t) - Len(Replace(t, ".", "")) <= 1)
+End Function
+
+' False only when both are plain A1 references of provably different sizes.
+Private Function SameShape(ByVal a As String, ByVal b As String) As Boolean
+    Dim ra As RefInfo, rb As RefInfo, ta() As FToken, tb() As FToken
+    SameShape = True
+    If Tokenize(a, ta) <> 1 Or Tokenize(b, tb) <> 1 Then Exit Function
+    If ta(1).Kind <> TK_REF Or tb(1).Kind <> TK_REF Then Exit Function
+    ra = ParseRef(a)
+    rb = ParseRef(b)
+    Select Case ra.Kind
+    Case REF_CELL, REF_AREA
+        If rb.Kind = REF_CELL Or rb.Kind = REF_AREA Then
+            SameShape = (ra.Row2 - ra.Row1 = rb.Row2 - rb.Row1) And (ra.Col2 - ra.Col1 = rb.Col2 - rb.Col1)
+        ElseIf rb.Kind = REF_COLS Or rb.Kind = REF_ROWS Then
+            SameShape = False
+        End If
+    Case REF_COLS
+        If rb.Kind = REF_COLS Then
+            SameShape = (ra.Col2 - ra.Col1 = rb.Col2 - rb.Col1)
+        ElseIf rb.Kind <> REF_NAME And rb.Kind <> REF_TABLE And rb.Kind <> REF_OTHER Then
+            SameShape = False
+        End If
+    Case REF_ROWS
+        If rb.Kind = REF_ROWS Then
+            SameShape = (ra.Row2 - ra.Row1 = rb.Row2 - rb.Row1)
+        ElseIf rb.Kind <> REF_NAME And rb.Kind <> REF_TABLE And rb.Kind <> REF_OTHER Then
+            SameShape = False
+        End If
+    End Select
+End Function
+
+' Expression safe to use as an operand: wrapped in parentheses unless atomic.
+Private Function Operand(ByVal expr As String) As String
+    Operand = TrimWs(expr)
+    If Not IsAtomic(Operand) Then Operand = "(" & Operand & ")"
+End Function
+
+' ---------------------------------------------------------------------------
+' Long array formulas
+
+' Range.FormulaArray accepts at most 255 characters, counted in the formula's
+' R1C1 form, which is longer than the A1 text (A1 -> R[-13]C[-2]). Formulas it
+' refuses are entered as a bare placeholder name ("=xdph_1_"), which is then
+' replaced (Range.Replace, plain A1 text) by the formula, split into pieces of
+' at most 255 characters. Pieces are whole function arguments, so every
+' intermediate formula is valid. ph(k) is replaced by rep(k), in order k = 1..n.
+' Returns n, or -1 if the formula cannot be split.
+Public Function PlanArrayEntry(ByVal formula As String, ByRef first As String, _
+                               ByRef ph() As String, ByRef rep() As String) As Long
+    Dim k As Long, body As String
+    first = formula
+    If InStr(1, formula, PLACEHOLDER_STEM, vbTextCompare) > 0 Or Left$(formula, 1) <> "=" Then
+        PlanArrayEntry = -1
+        Exit Function
+    End If
+    m_phCount = 1
+    ReDim m_ph(1 To 16)
+    ReDim m_rep(1 To 16)
+    m_ph(1) = PLACEHOLDER_STEM & "1_"
+    On Error GoTo CannotSplit
+    body = Outline(Mid$(formula, 2), ARRAY_FORMULA_LIMIT)
+    m_rep(1) = body
+    first = "=" & m_ph(1)
+    On Error GoTo 0
+    ReDim ph(1 To m_phCount)
+    ReDim rep(1 To m_phCount)
+    For k = 1 To m_phCount
+        ph(k) = m_ph(k)
+        rep(k) = m_rep(k)
+    Next
+    PlanArrayEntry = m_phCount
+    Exit Function
+CannotSplit:
+    first = formula
+    PlanArrayEntry = -1
+End Function
+
+' Shortens text to maxLen by moving its longest function argument (or
+' parenthesized expression) out into a placeholder, repeatedly.
+Private Function Outline(ByVal text As String, ByVal maxLen As Long) As String
+    Dim tt() As FToken, cnt As Long, i As Long, j As Long, closeIdx As Long, depth As Long, argStart As Long
+    Dim bestA As Long, bestB As Long, bestLen As Long, L As Long, k As Long, piece As String, inner As String
+
+    Do While Len(text) > maxLen
+        cnt = Tokenize(text, tt)
+        bestLen = 0
+        For i = 1 To cnt
+            If tt(i).Kind = TK_OPEN Then
+                closeIdx = MatchingClose(tt, i, cnt)
+                argStart = i + 1
+                depth = 0
+                For j = i + 1 To closeIdx
+                    If j = closeIdx Or (tt(j).Kind = TK_SEP And depth = 0) Then
+                        If j - 1 >= argStart Then
+                            ' a piece must not contain an earlier placeholder: that one is
+                            ' replaced first and has to be in the formula at that moment
+                            piece = JoinTokens(tt, argStart, j - 1)
+                            L = Len(piece)
+                            If L > bestLen And InStr(1, piece, PLACEHOLDER_STEM, vbTextCompare) = 0 Then
+                                bestLen = L
+                                bestA = argStart
+                                bestB = j - 1
+                            End If
+                        End If
+                        argStart = j + 1
+                    ElseIf tt(j).Kind = TK_OPEN Then
+                        depth = depth + 1
+                    ElseIf tt(j).Kind = TK_CLOSE Then
+                        depth = depth - 1
+                    End If
+                Next
+            End If
+        Next
+        If bestLen <= Len(PLACEHOLDER_STEM) + 4 Then
+            Err.Raise ERR_PARSE, "Outline", "formula cannot be split for array entry"
+        End If
+
+        k = m_phCount + 1
+        m_phCount = k
+        If k > UBound(m_ph) Then
+            ReDim Preserve m_ph(1 To 2 * k)
+            ReDim Preserve m_rep(1 To 2 * k)
+        End If
+        m_ph(k) = PLACEHOLDER_STEM & k & "_"
+        piece = JoinTokens(tt, bestA, bestB)
+        text = JoinTokens(tt, 1, bestA - 1) & m_ph(k) & JoinTokens(tt, bestB + 1, cnt)
+        inner = Outline(piece, ARRAY_FORMULA_LIMIT)    ' may add later placeholders
+        m_rep(k) = inner
+    Loop
+    Outline = text
 End Function
 
 ' Turns arguments first..n into "&"-ready pieces, expanding ranges cell by cell.

@@ -23,6 +23,8 @@ Public Function RunAllTests() As String
     TestConcat
     TestSwitch
     TestTextJoin
+    TestMaxMinIfs
+    TestArrayEntry
     TestOther
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
@@ -110,6 +112,62 @@ Private Sub TestTextJoin()
     Deferred "=TEXTJOIN("","",D1,A1:A2)", "ignore_empty"
     Deferred "=TEXTJOIN(A1:A2,TRUE,B1:B3)", "delimiter"
     Deferred "=TEXTJOIN("","",TRUE,A:A)", "whole column"
+End Sub
+
+Private Sub TestMaxMinIfs()
+    Converted "=MAXIFS(A1:A9,B1:B9,""Prague"")", _
+              "=IFERROR(AGGREGATE(14,6,A1:A9/(ISNUMBER(A1:A9)*(B1:B9=""Prague"")),1),0)"
+    Converted "=_xlfn.MINIFS(A1:A9,B1:B9,"">5"",C1:C9,""<>x"")", _
+              "=IFERROR(AGGREGATE(15,6,A1:A9/(ISNUMBER(A1:A9)*ISNUMBER(B1:B9)*(B1:B9>5)*(C1:C9<>""x"")),1),0)"
+    Converted "=MAXIFS(A:A,B:B,2024)", "=IFERROR(AGGREGATE(14,6,A:A/(ISNUMBER(A:A)*(B:B=2024)),1),0)"
+    Converted "=MAXIFS(A1:A9,B1:B9,""="")", "=IFERROR(AGGREGATE(14,6,A1:A9/(ISNUMBER(A1:A9)*(B1:B9="""")),1),0)"
+    Converted "=MAXIFS(A1:A9,B1:B9,""<=-1.5"")", _
+              "=IFERROR(AGGREGATE(14,6,A1:A9/(ISNUMBER(A1:A9)*ISNUMBER(B1:B9)*(B1:B9<=-1.5)),1),0)"
+    Converted "=MAXIFS(A1:A9,B1:B9,TRUE)", "=IFERROR(AGGREGATE(14,6,A1:A9/(ISNUMBER(A1:A9)*(B1:B9=TRUE)),1),0)"
+    Converted "=MAXIFS(Table1[Price],Table1[City],""Brno"")", _
+              "=IFERROR(AGGREGATE(14,6,Table1[Price]/(ISNUMBER(Table1[Price])*(Table1[City]=""Brno"")),1),0)"
+    Deferred "=MAXIFS(A1:A9,B1:B9,D1)", "comes from D1"
+    Deferred "=MAXIFS(A1:A9,B1:B9,"">""&D1)", "is calculated"
+    Deferred "=MAXIFS(A1:A9,B1:B9,""Pra*"")", "wildcards"
+    Deferred "=MAXIFS(A1:A9,B1:B9,""1/1/2024"")", "date"
+    Deferred "=MAXIFS(A1:A9,B1:B9,"">b"")", "only numeric"
+    Deferred "=MAXIFS(A1:A9,B1:B5,""x"")", "different sizes"
+    Deferred "=MAXIFS(A1:A9,B1:B9)", "MAXIFS: needs"
+End Sub
+
+Private Sub TestArrayEntry()
+    Dim f As String, k As Long
+    f = "=SUM(IF(A1:A3>1,1,0))"
+    PlanCheck f
+    f = "=SUM("
+    For k = 1 To 30
+        f = f & "IF(Sheet1!A1:A3>" & k & ","
+    Next
+    f = f & "0"
+    For k = 1 To 30
+        f = f & "," & k & ")"
+    Next
+    f = f & ")"
+    PlanCheck f
+    PlanCheck "=SUM(LEN(""" & String(300, "x") & """))", True
+End Sub
+
+' Replaying the plan must give back the formula, with every step within limits.
+Private Sub PlanCheck(ByVal f As String, Optional ByVal expectImpossible As Boolean = False)
+    Dim first As String, ph() As String, rep() As String, n As Long, k As Long, s As String, ok As Boolean
+    n = PlanArrayEntry(f, first, ph, rep)
+    If expectImpossible Then
+        Check "array entry impossible (" & Len(f) & " chars)", (n = -1), "got n=" & n
+        Exit Sub
+    End If
+    ok = (n >= 1) And Len(first) <= 20
+    s = first
+    For k = 1 To n
+        If Len(rep(k)) > 255 Or InStr(s, ph(k)) = 0 Then ok = False
+        s = Replace(s, ph(k), rep(k))
+    Next
+    Check "array entry plan (" & Len(f) & " chars, " & n & " steps)", ok And (s = f), _
+          "first=" & first & " result=" & s
 End Sub
 
 Private Sub TestOther()
