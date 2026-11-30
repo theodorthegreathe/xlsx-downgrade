@@ -317,6 +317,28 @@ try {
         $namesOk = ($wbXml -notmatch 'xd_translator')
         if (-not $namesOk) { $failed = $true }
         Write-Host ("  {0} no temporary sheet left; Excel's hidden names: {1}" -f ($(if ($namesOk) { 'ok  ' } else { 'FAIL' })), ($saved -join ', '))
+
+        # The macro imported into the workbook being converted (the README's main instructions):
+        # an .xlsx copy must come out without the macro, an .xlsm copy keeps it.
+        foreach ($kind in @(@('xlsx', 51, $false), @('xlsm', 52, $true))) {
+            $hostPath = Join-Path $tmp "host.$($kind[0])"
+            $h = $xl.Workbooks.Add()
+            $h.Worksheets.Item(1).Range('A1').Formula = '=1+1'
+            $h.SaveAs($hostPath, $kind[1])
+            [void]$h.VBProject.VBComponents.Add(1).CodeModule.AddFromString("Sub ImportedMacro()`r`nEnd Sub")
+            $result = $xl.Run("$macroWb!DowngradeOpenWorkbook", $h, $false, $false)
+            $h.Close($false)
+            $hostCopy = Join-Path $tmp "host (Excel 2016).$($kind[0])"
+            $hasVba = $false
+            if (Test-Path $hostCopy) {
+                $zip = [IO.Compression.ZipFile]::OpenRead($hostCopy)
+                try { $hasVba = [bool]($zip.Entries | Where-Object { $_.FullName -eq 'xl/vbaProject.bin' }) } finally { $zip.Dispose() }
+            }
+            $ok = (Test-Path $hostCopy) -and ($hasVba -eq $kind[2])
+            if (-not $ok) { $failed = $true }
+            Write-Host ("  {0} macro imported into an .{1}: copy {2} the macro ({3})" -f ($(if ($ok) { 'ok  ' } else { 'FAIL' })),
+                $kind[0], $(if ($hasVba) { 'contains' } else { 'does not contain' }), ($result -replace "`r?`n", ' | '))
+        }
     }
     $wb.Close($false)
 }

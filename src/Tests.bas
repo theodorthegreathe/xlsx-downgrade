@@ -30,6 +30,7 @@ Public Function RunAllTests() As String
     TestSingle
     TestPortable
     TestOther
+    TestReadmeExamples
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
     Exit Function
@@ -276,6 +277,32 @@ Private Sub UnchangedP(ByVal f As String)
     Dim nf As String, note As String, st As Long
     st = DowngradeFormula(f, nf, note, False, True)
     Check f, (st = DG_UNCHANGED And nf = f), "status " & st & ", got: " & nf & "  " & note
+End Sub
+
+' Every example in README.md, exactly as printed there.
+Private Sub TestReadmeExamples()
+    Converted "=IFS(A1>1,""a"",A1>0,""b"")", "=IF(A1>1,""a"",IF(A1>0,""b"",NA()))"
+    Converted "=IFS(A1>1,""a"",TRUE,""b"")", "=IF(A1>1,""a"",""b"")"
+    Converted "=SWITCH(B1,""x"",1,""y"",2,0)", "=IF(B1=""x"",1,IF(B1=""y"",2,0))"
+    Converted "=CONCAT(""n: "",A1:B2)", "=""n: ""&A1&B1&A2&B2"
+    Converted "=TEXTJOIN(""-"",FALSE,A1:A3)", "=A1&""-""&A2&""-""&A3"
+    Converted "=TEXTJOIN(""-"",TRUE,A1:A3)", _
+              "=MID(IF(A1="""","""",""-""&A1)&IF(A2="""","""",""-""&A2)&IF(A3="""","""",""-""&A3),2,32767)"
+    Converted "=MAXIFS(C:C,B:B,""Prague"")", "=IFERROR(AGGREGATE(14,6,C:C/(ISNUMBER(C:C)*(B:B=""Prague"")),1),0)"
+    Converted "=MINIFS(C:C,B:B,"">5"")", "=IFERROR(AGGREGATE(15,6,C:C/(ISNUMBER(C:C)*ISNUMBER(B:B)*(B:B>5)),1),0)"
+    Converted "=XLOOKUP(A1,B:B,C:C)", "=INDEX(C:C,MATCH(A1,B:B,0))"
+    Converted "=XLOOKUP(A1,B:B,C:C,""none"")", "=IF(ISNA(MATCH(A1,B:B,0)),""none"",INDEX(C:C,MATCH(A1,B:B,0)))"
+    Converted "=XMATCH(A1,B:B)", "=MATCH(A1,B:B,0)"
+    Converted "=_xlfn.SINGLE(A1:A9)", "=A1:A9"
+    Deferred "=_xlfn._xlws.FILTER(A1:A9,B1:B9>0)", _
+             "FILTER: returns several values that spill into neighbouring cells; Excel 2016 cannot spill, so this must be rebuilt by hand"
+    ConvertedP "=TEXT(F127,""" & String(4, ChrW(197)) & "MMDD"")", _
+               "=YEAR(F127)&TEXT(MONTH(F127),""00"")&TEXT(DAY(F127),""00"")"
+    ConvertedP "=SUBSTITUTE(FIXED(D139,2,TRUE),""."",""."")", "=SUBSTITUTE(FIXED(D139,2,TRUE),MID(1/2,2,1),""."")"
+    DeferredP "=SUBSTITUTE(D139&"""","","",""."")", "decimal separator"
+    DeferredP "=SUBSTITUTE(TEXT(D139,""0,00""),"","",""."")", "decimal separator"
+    DeferredP "=SUBSTITUTE(FIXED(D139,2),"","",""."")", "thousands separators"
+    DeferredP "=TEXT(A1,""tt:mm"")", "different dates in different languages"
 End Sub
 
 Private Sub TestOther()

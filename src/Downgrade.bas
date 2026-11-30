@@ -87,6 +87,18 @@ Failed:
     If Not src Is Nothing Then src.Close SaveChanges:=False
 End Function
 
+' Non-interactive variant for a workbook that is already open (automation and
+' tests, e.g. a workbook that contains the macro itself).
+Public Function DowngradeOpenWorkbook(ByVal wb As Workbook, Optional ByVal dryRun As Boolean = False, _
+                                      Optional ByVal portable As Boolean = False) As String
+    On Error GoTo Failed
+    m_portableRun = portable
+    DowngradeOpenWorkbook = RunDowngrade(wb, dryRun, False)
+    Exit Function
+Failed:
+    DowngradeOpenWorkbook = "Error: " & Err.Description
+End Function
+
 ' Opens a workbook without running its Workbook_Open macro (relevant for .xlsm files).
 ' Returns Nothing if it cannot be opened.
 Private Function OpenWithoutEvents(ByVal path As String, Optional ByVal readOnly As Boolean = False) As Workbook
@@ -106,7 +118,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     Dim target As Workbook, rows As New Collection, stats As RunStats
     Dim copyPath As String, errMsg As String, reportBook As Workbook
     Dim oldScreen As Boolean, oldEvents As Boolean, oldCalc As Long, oldAutoFill As Boolean
-    Dim wasSaved As Boolean, startSheet As Object
+    Dim wasSaved As Boolean, startSheet As Object, oldAlerts As Boolean
 
     If dryRun Then
         Set target = src
@@ -116,7 +128,19 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
             Exit Function
         End If
         copyPath = NewCopyPath(src)
+        ' When the macro was imported into an .xlsx, Excel may ask whether to save
+        ' the copy without it; the default answer (yes, without the macro) is right.
+        oldAlerts = Application.DisplayAlerts
+        Application.DisplayAlerts = False
+        On Error Resume Next
         src.SaveCopyAs copyPath
+        errMsg = Err.Description
+        On Error GoTo 0
+        Application.DisplayAlerts = oldAlerts
+        If errMsg <> "" Then
+            RunDowngrade = "The copy could not be saved as " & copyPath & ": " & errMsg
+            Exit Function
+        End If
         Set target = OpenWithoutEvents(copyPath)
         If target Is Nothing Then
             RunDowngrade = "The copy was saved as " & copyPath & ", but could not be opened for conversion."
