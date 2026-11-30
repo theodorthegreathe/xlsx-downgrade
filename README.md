@@ -1,8 +1,14 @@
 # xlsx-downgrade
 
-A workbook made in Microsoft 365 often uses functions that Excel 2016 does not have, such as
-`IFS` or `XLOOKUP`. In Excel 2016, those cells show their last saved value until the workbook
-recalculates, and then `#NAME?`. Microsoft offers no fix for Excel 2016.
+A colleague sends you a workbook made in Microsoft 365, and you open it in Excel 2016. At first
+the cells show the values they had when the workbook was saved. Once Excel recalculates, some
+of them show `#NAME?`. In the formula bar, those formulas have a prefix in front of some
+functions, for example `=_xlfn.IFS(A1>1,"big",TRUE,"small")`.
+
+Deleting the prefix does not help, because Excel 2016 does not have these functions at all.
+`IFS`, `XLOOKUP` and others came with later versions of Excel, and the prefix `_xlfn.` is how
+an older Excel marks a function it does not know. Microsoft offers no update that adds them to
+Excel 2016 or older versions.
 
 xlsx-downgrade is a VBA macro that rewrites such formulas with functions that Excel 2010, 2013
 and 2016 already have. The converted file is an ordinary workbook, and it needs neither the
@@ -11,13 +17,20 @@ macro nor an add-in to work.
 The macro converts `IFS`, `SWITCH`, `CONCAT`, `TEXTJOIN`, `MAXIFS`, `MINIFS`, the simple cases
 of `XLOOKUP` and `XMATCH`, and the `@` operator. It does so in cells, in defined names, in
 conditional formatting and in data validation. Every other new function is listed in a report,
-together with the reason why the macro left it as it is.
+together with the reason why the macro could not convert it.
+
+The macro has a second, optional task. A workbook can give different results on computers
+with different regional settings, for example a date written as `20261113` in Sweden and as
+`pátek1113` in Czechia. On request, the macro rewrites such formulas so that they give the same
+result everywhere. [Optional: the same result in every country](#optional-the-same-result-in-every-country)
+describes this task.
 
 ## Converting a workbook
 
-Take a workbook `Budget.xlsx` that shows `#NAME?` in Excel 2016. You import the macro into
-`Budget.xlsx` itself and run it once. The macro saves a converted copy next to the original,
-and the original file stays as it was.
+Imagine you have an affected workbook, `Budget.xlsx`, and you would like it to work in
+Excel 2013. The macro converts `Budget.xlsx` into a copy that works there. You can run the
+macro in the newer Excel, before you pass the file on, or in the older Excel, where the file
+already does not work properly. The original `Budget.xlsx` stays as it was.
 
 1. Download `xlsx-downgrade.bas` from the [Releases](../../releases) page.
 2. Open `Budget.xlsx` in Excel.
@@ -27,40 +40,41 @@ and the original file stays as it was.
 4. Press **Alt+F8**, choose **DowngradeActiveWorkbook** and click **Run**.
 5. Answer the first question. **Yes** converts a copy. **No** is a dry run, which changes
    nothing and only produces the report.
-6. Answer the second question. **Yes** also makes dates and decimal points independent of the
-   computer's regional settings, as described in [Regional settings](#regional-settings).
+6. Answer the second question with **No**, unless you need the optional task described in
+   [Optional: the same result in every country](#optional-the-same-result-in-every-country).
+7. Close `Budget.xlsx` without saving. The macro was only needed for this one run.
 
 The macro saves the copy as `Budget (Excel 2016).xlsx` in the same folder and adds a sheet
 named **Downgrade report** to it.
 
-What happens to the imported macro depends on the type of the file:
+Whether the copy contains the macro depends on the type of the file:
 
-- **An `.xlsx` file cannot hold macros.** The copy `Budget (Excel 2016).xlsx` comes out
-  without the macro. Close `Budget.xlsx` without saving, and the macro is gone.
-- **An `.xlsm` file keeps its macros.** The copy of a workbook such as `Rent.xlsm` therefore
-  contains the macro as well. The macro does no harm there. To remove it, open the copy, press
-  **Alt+F11**, right-click **XlsxDowngrade** and choose **Remove**. Close the original without
-  saving, or remove the macro from the original in the same way.
+- **An `.xlsx` file cannot hold macros**, so the copy `Budget (Excel 2016).xlsx` comes out
+  without the macro.
+- **An `.xlsm` file keeps its macros**, so the copy of a workbook such as `Rent.xlsm` contains
+  the macro as well. The macro does no harm there. To remove it, open the copy, press
+  **Alt+F11**, right-click **XlsxDowngrade** and choose **Remove**.
 
 If you want a copy that never contained the macro, import the macro into a new blank workbook
 instead, which **Ctrl+N** creates. Switch back to the workbook you want to convert and run the
 macro from **Alt+F8**, where it is listed as **'Book1'!DowngradeActiveWorkbook**. Close the
 blank workbook without saving afterwards.
 
-If Excel refuses to run the macro, your organisation's policy probably blocks macros. The tool
-cannot work then.
+If Excel refuses to run the macro, your organisation's policy probably blocks macros. In this
+case the tool cannot function.
 
 ### The report
 
-The **Downgrade report** sheet lists every cell, name and rule that needed work. Each line
-shows the original formula and either the new formula or the reason why the macro left the
-formula as it is. A dry run puts the same report into a new workbook.
+The **Downgrade report** sheet lists every cell, name and rule that the macro has modified,
+and every one it could not convert. Each line shows the original formula and either the new
+formula or the reason why the macro left the formula as it is. A dry run puts the same report
+into a new workbook.
 
 ### Keeping the macro for every workbook
 
-If you convert files often, you can keep the macro in your Personal Macro Workbook,
-`PERSONAL.XLSB`. Excel opens this hidden workbook at every start, so its macros are available
-in every workbook.
+If you convert files often, you can keep the macro in your Personal Macro Workbook. Just as
+Word opens the template `Normal.dotm` at every start, Excel opens the Personal Macro Workbook,
+a hidden workbook named `PERSONAL.XLSB`. Its macros are therefore available in every workbook.
 
 1. If you have never used the Personal Macro Workbook, create it first. Choose
    **View → Macros → Record Macro**, set *Store macro in* to **Personal Macro Workbook** and
@@ -76,7 +90,7 @@ add a button for it under **File → Options → Quick Access Toolbar**: choose 
 To update the macro, right-click **XlsxDowngrade** in the VBA editor, choose **Remove** and
 answer *No* to the question about exporting. Then import the new `xlsx-downgrade.bas`.
 
-## What is converted
+## What the macro converts, and what it cannot
 
 The left column shows a formula as Microsoft 365 writes it, and the right column shows what
 the converted copy contains.
@@ -96,9 +110,10 @@ the converted copy contains.
 | `XMATCH(A1,B:B)` | `MATCH(A1,B:B,0)` |
 | `@A1:A9` | `A1:A9` |
 
-### What is left as it is
+### What the macro cannot convert
 
-Some formulas cannot be converted safely, and the macro reports them instead of changing them.
+Some formulas cannot be converted safely. The macro leaves them as they are and lists them in
+the report.
 
 **`IFS`** is left as it is when it has an odd number of arguments.
 
@@ -172,17 +187,23 @@ With *if_not_found*, the converted `XLOOKUP` checks for a missing match with
 `IF(ISNA(MATCH(…)))` rather than with `IFERROR`. An error value in the found cell is then
 returned, just as `XLOOKUP` returns it. The price is a second `MATCH`.
 
-## Regional settings
+## Optional: the same result in every country
+
+This is a second task of the macro, separate from the conversion for older Excel versions. It
+concerns any workbook that travels between computers with different regional settings, even
+when all of them run Microsoft 365.
 
 A workbook written in Sweden contains `=TEXT(F127,"ÅÅÅÅMMDD")`, which gives `20261113` there.
 On a Czech computer the same formula gives `pátek1113`. Excel reads the letters inside `TEXT`
 with the regional settings of the computer that calculates the formula, and the file does not
-record which language the author used.
+record which language the author used. Decimal separators and the default date format of
+cells depend on the regional settings in the same way.
 
-When you answer **Yes** to the second question, the macro makes three kinds of things
-independent of the regional settings.
+The macro performs this task when you answer **Yes** to its second question. It then rewrites
+three kinds of things so that they give the same result on every computer, described in the
+following sections. Answering **No** leaves all of them as they are.
 
-### Date formats in `TEXT`
+### Dates written with `TEXT`
 
 The macro rebuilds a date format written in `TEXT` from `YEAR`, `MONTH` and `DAY`, which mean
 the same in every language. The example becomes
@@ -207,7 +228,7 @@ Swedish, but day and month in German. The macro reports such a format instead of
 Month and weekday names, such as `MMMM` and `DDDD`, and 12-hour times with `AM/PM` are left as
 they are, and the report says so.
 
-### Decimal separators
+### Numbers written with a decimal point
 
 A formula such as `SUBSTITUTE(FIXED(D139,2,TRUE),".",".")` is meant to write a number with a
 decimal point, for example the amount in a payment QR code. It replaces only the separator
@@ -223,14 +244,16 @@ a suggestion:
 - `SUBSTITUTE(FIXED(D139,2),",",".")`, where `FIXED` without `TRUE` as its third argument
   also writes thousands separators.
 
-### Cells in the system date format
+### Dates shown in cells
 
 A cell in Excel's default date format shows `13.11.2026`, `11/13/2026` or `2026-11-13`,
 depending on the computer. The macro gives such cells the fixed format `yyyy-mm-dd`. A cell
 with a custom format, such as `dd.mm.yyyy`, already looks the same everywhere, and the macro
 leaves it alone.
 
-Number formats inside `TEXT`, such as `"0,00"`, are not handled yet. Whether the comma is a
+### What this task cannot do yet
+
+Number formats inside `TEXT`, such as `"0,00"`, are left as they are. Whether the comma is a
 decimal separator or a thousands separator depends on the author's language, and the formula
 does not say which.
 
@@ -244,8 +267,8 @@ Done so far:
   array formulas over 255 characters.
 - **Newer functions** (0.4): the simple cases of `XLOOKUP` and `XMATCH`, and `@`. Every other
   new function is reported with an explanation.
-- **Regional settings** (0.5): date formats in `TEXT`, the decimal separator in
-  `SUBSTITUTE(FIXED(…))`, and cells in the system date format.
+- **The same result in every country** (0.5): date formats in `TEXT`, the decimal separator
+  in `SUBSTITUTE(FIXED(…))`, and cells in the system date format.
 - **Formulas outside cells** (0.6): defined names, conditional formatting and data validation.
 
 Possible next steps:
@@ -277,7 +300,8 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1 -Test -EnableVbaAccess
 The build merges the converter modules into the release file `dist\xlsx-downgrade.bas`,
 without the tests. It then builds `dist\xlsx-downgrade.xlsm` from that file and `Tests.bas`,
 and runs the unit tests and the conversion of a generated sample workbook in the installed
-Excel. The release file is therefore exactly the code that was tested.
+Excel. The release file is therefore exactly the code that was tested. So far, the tests have
+run in Excel 2016 only.
 
 Importing modules needs Excel's setting *Trust access to the VBA project object model*.
 `-EnableVbaAccess` turns the setting on for the build and restores the previous state
