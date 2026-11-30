@@ -1,0 +1,14 @@
+# Default: normalize text files
+* text=auto
+
+# VBA modules must keep Windows (CRLF) line endings, or Excel's import breaks
+*.bas text eol=crlf
+*.cls text eol=crlf
+*.frm text eol=crlf
+
+# Binary Office files: never touch
+*.frx binary
+*.xlsx binary
+*.xlsm binary
+*.xlam binary
+*.xls binary

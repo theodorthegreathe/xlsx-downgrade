@@ -1,0 +1,10 @@
+# Excel lock / temp files
+~$*
+*.tmp
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Local test workbooks (keep private data out of the public repo)
+/scratch/
