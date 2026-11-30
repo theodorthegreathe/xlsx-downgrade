@@ -4,8 +4,8 @@ A VBA macro that rewrites formulas using functions introduced in Excel 2019 / Mi
 (`IFS`, `CONCAT`, ...) into equivalents that work in **Excel 2010 / 2013 / 2016** and LibreOffice,
 with no add-in or runtime dependency: the converted file is a normal workbook.
 
-> Status: `IFS`, `SWITCH`, `CONCAT`, `TEXTJOIN`, `MAXIFS` and `MINIFS` are converted;
-> other new functions are reported.
+> Status: `IFS`, `SWITCH`, `CONCAT`, `TEXTJOIN`, `MAXIFS`, `MINIFS`, simple `XLOOKUP` and
+> `XMATCH`, and `@` are converted; other new functions are reported with an explanation.
 
 ## The problem
 
@@ -54,6 +54,14 @@ The report lists every affected cell: original formula, new formula, or why it w
 | `TEXTJOIN(d,TRUE,A1:A3)` | `MID(IF(A1="","",d&A1)&IF(A2="","",d&A2)&...,LEN(d)+1,32767)` | as above; also `ignore_empty` taken from a cell |
 | `MAXIFS(m,r,"Prague",s,">5")` | `IFERROR(AGGREGATE(14,6,m/(ISNUMBER(m)*(r="Prague")*ISNUMBER(s)*(s>5)),1),0)` | criteria from cells or calculated (`D1`, `">"&D1`), wildcards (`*`, `?`, `~`), dates written as text, text comparisons (`">b"`), ranges of different sizes |
 | `MINIFS(...)` | the same with `AGGREGATE(15,...)` | as for `MAXIFS` |
+| `XLOOKUP(x,B:B,C:C)` | `INDEX(C:C,MATCH(x,B:B,0))` | `match_mode` -1/1 (next smaller/larger), `search_mode` other than 1 (last-to-first, binary), ranges that are not a single row/column, of different sizes, calculated or defined names, a lookup value with several values (spilling) |
+| `XLOOKUP(x,B:B,C:C,"none")` | `IF(ISNA(MATCH(x,B:B,0)),"none",INDEX(C:C,MATCH(x,B:B,0)))` | as above |
+| `XMATCH(x,B:B)` | `MATCH(x,B:B,0)` | as for `XLOOKUP` |
+| `@A1:A9` (stored as `SINGLE`) | `A1:A9` where Excel 2016 picks the single value the same way: outside any function, or a single cell | inside a function that accepts ranges (`SUM(@A1:A9)`), in array formulas |
+
+Other new functions (`FILTER`, `UNIQUE`, `SORT`, `LET`, `LAMBDA`, `TEXTSPLIT`, ...) are reported
+with the reason, e.g. *"FILTER: returns several values that spill into neighbouring cells;
+Excel 2016 cannot spill, so this must be rebuilt by hand"*.
 
 A cell is only changed when *all* new functions in it can be converted. Results longer than
 8192 characters or nested deeper than 64 levels are reported instead of written.
@@ -68,6 +76,10 @@ Approximations to be aware of:
   criterion such as `5` matches only numbers, not the text `"5"`. Whole-column ranges work,
   but are slower than in `MAXIFS`.
 - `CONCAT`/`TEXTJOIN`: expanded ranges are fixed (see below).
+- `XLOOKUP`/`XMATCH` exact match: `MATCH` treats `*`, `?` and `~` as wildcards. They are
+  escaped in text written in the formula (`"a*"` -> `"a~*"`), but not in values that come
+  from cells. `if_not_found` uses `IF(ISNA(...))` rather than `IFERROR`, so an error value in
+  the found cell is still returned as `XLOOKUP` does, at the cost of a second `MATCH`.
 
 Note: an expanded range is fixed. If rows are later inserted inside it, the new cells are
 not included automatically (unlike the original `CONCAT(A1:A10)`).
@@ -78,10 +90,11 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
 1. **Excel 2016 parity** *(done)*: `SWITCH`, `TEXTJOIN` (0.2); `MAXIFS`, `MINIFS`, array formulas
    over 255 characters (0.3).
    - Possible extension: criteria written as `">"&D1` (common with dates).
-2. **Newer functions**: simple `XLOOKUP` (exact match, single column) ->
-   `IFERROR(INDEX(...,MATCH(...,0)),if_not_found)`; exact-match `XMATCH` -> `MATCH(...,0)`;
-   `SINGLE` / `@` -> plain reference. Everything else (`LET`, `FILTER`, `UNIQUE`, `SORT`,
-   `TEXTSPLIT`, ...) stays reported with an explanation.
+2. **Newer functions** *(done, 0.4)*: simple `XLOOKUP` and `XMATCH` -> `INDEX`/`MATCH`;
+   `@` -> plain reference; everything else (`FILTER`, `UNIQUE`, `SORT`, `TEXTSPLIT`, ...)
+   reported with an explanation.
+   - Possible extensions: `LET` (replace each name by its value); `XLOOKUP` over defined
+     names (their size would have to be read from the workbook).
 3. **Coverage beyond cells**: formulas in defined names, conditional formatting and data
    validation; removing the hidden `_xlfn.*` names Excel 2016 leaves behind.
 4. **Add-in packaging** *(low priority)*: an `.xlam` with its own ribbon button, as an

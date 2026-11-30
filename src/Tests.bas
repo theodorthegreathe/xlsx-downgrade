@@ -25,6 +25,8 @@ Public Function RunAllTests() As String
     TestTextJoin
     TestMaxMinIfs
     TestArrayEntry
+    TestLookup
+    TestSingle
     TestOther
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
@@ -170,13 +172,57 @@ Private Sub PlanCheck(ByVal f As String, Optional ByVal expectImpossible As Bool
           "first=" & first & " result=" & s
 End Sub
 
+Private Sub TestLookup()
+    Converted "=_xlfn.XLOOKUP(A1,B:B,C:C)", "=INDEX(C:C,MATCH(A1,B:B,0))"
+    Converted "=_xlfn.XLOOKUP(A1,B2:B9,'My, sheet'!$C$2:$C$9,""none"")", _
+              "=IF(ISNA(MATCH(A1,B2:B9,0)),""none"",INDEX('My, sheet'!$C$2:$C$9,MATCH(A1,B2:B9,0)))"
+    Converted "=_xlfn.XLOOKUP(A1,B1:F1,B3:F3,,0,1)", "=INDEX(B3:F3,MATCH(A1,B1:F1,0))"
+    Converted "=_xlfn.XLOOKUP(""a*?~"",B1:B9,C1:C9)", "=INDEX(C1:C9,MATCH(""a~*~?~~"",B1:B9,0))"
+    Converted "=_xlfn.XLOOKUP(""a*"",B1:B9,C1:C9,0,2)", "=IF(ISNA(MATCH(""a*"",B1:B9,0)),0,INDEX(C1:C9,MATCH(""a*"",B1:B9,0)))"
+    Converted "=_xlfn.XLOOKUP(A1&""x"",Table1[Key],Table1[Price])", "=INDEX(Table1[Price],MATCH(A1&""x"",Table1[Key],0))"
+    Converted "=1+_xlfn.XLOOKUP(A1,B:B,C:C)*2", "=1+INDEX(C:C,MATCH(A1,B:B,0))*2"
+    Converted "=_xlfn.IFS(A1>0,_xlfn.XLOOKUP(A1,B:B,C:C),TRUE,0)", "=IF(A1>0,INDEX(C:C,MATCH(A1,B:B,0)),0)"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:D)", "several columns"
+    Deferred "=_xlfn.XLOOKUP(A1,B1:B9,C1:C8)", "different sizes"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C1:C9)", "different sizes"
+    Deferred "=_xlfn.XLOOKUP(A1,B1:C9,D1:D9)", "not a single row or column"
+    Deferred "=_xlfn.XLOOKUP(A1:A3,B:B,C:C)", "several values"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C,,-1)", "match_mode -1"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C,,0,-1)", "search_mode -1"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C,,0,2)", "binary search"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C,,D1)", "only known when the formula runs"
+    Deferred "=_xlfn.XLOOKUP(A1,Prices,C:C)", "defined name"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B*1,C:C)", "is calculated"
+    Deferred "=_xlfn.XLOOKUP(RAND(),B:B,C:C,0)", "RAND"
+    Deferred "=_xlfn.XLOOKUP(A1,B:B)", "needs 3 to 6"
+    Converted "=_xlfn.XMATCH(A1,B2:B9)", "=MATCH(A1,B2:B9,0)"
+    Converted "=_xlfn.XMATCH(""x?"",B2:G2,2)", "=MATCH(""x?"",B2:G2,0)"
+    Converted "=_xlfn.XMATCH(""x?"",B2:G2)", "=MATCH(""x~?"",B2:G2,0)"
+    Deferred "=_xlfn.XMATCH(A1,B2:B9,1)", "sorted"
+    Deferred "=_xlfn.XMATCH(A1,B2:C9)", "not a single row or column"
+End Sub
+
+Private Sub TestSingle()
+    Converted "=_xlfn.SINGLE(A1:A9)", "=A1:A9"
+    Converted "=_xlfn.SINGLE(A1:A9)*2", "=A1:A9*2"
+    Converted "=SUM(_xlfn.SINGLE(A1),B1)", "=SUM(A1,B1)"
+    Converted "=SUM(_xlfn.SINGLE(Table1[[#This Row],[Price]]))", "=SUM(Table1[[#This Row],[Price]])"
+    Deferred "=SUM(_xlfn.SINGLE(A1:A9))", "Excel 2016 would use all values"
+    Deferred "=_xlfn.SINGLE(MyUdf())+SUM(_xlfn.SINGLE(B:B))", "@B:B"
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula("=_xlfn.SINGLE(A1:A9)", nf, note, True)
+    Check "SINGLE in array formula is deferred", (st = DG_DEFERRED), "status " & st & ", got: " & nf
+End Sub
+
 Private Sub TestOther()
     Unchanged "=SUM(A1:A3)"
     Unchanged "=CONCATENATE(A1,""IFS("")"
     Unchanged "=A1&""CONCAT(x)"""
-    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C)", "XLOOKUP"
-    Deferred "=IFS(A1,_xlfn.XLOOKUP(A1,B:B,C:C),TRUE,1)", "XLOOKUP"
-    Deferred "=_xlfn.SOMEFUTUREFUNC(1)", "SOMEFUTUREFUNC"
+    Deferred "=_xlfn._xlws.FILTER(A1:A9,B1:B9>0)", "FILTER: returns several values"
+    Deferred "=IFS(A1,_xlfn.LET(_xlpm.x,1,_xlpm.x),TRUE,1)", "LET: names defined"
+    Deferred "=SUM(_xlfn.ANCHORARRAY(A1))", "ANCHORARRAY: refers to a spilled range"
+    Deferred "=_xlfn.REGEXTEST(A1,""x"")", "regular expressions"
+    Deferred "=_xlfn.SOMEFUTUREFUNC(1)", "SOMEFUTUREFUNC: not available"
     Deferred "=SUM(A1", "could not parse"
     Check "MightNeedWork _xlfn", FormulaMightNeedWork("=_xlfn.IFS(A1,1)")
     Check "MightNeedWork lower case", FormulaMightNeedWork("=ifs(A1,1)")

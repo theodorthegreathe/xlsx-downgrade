@@ -14,6 +14,10 @@ Attribute VB_Name = "FormulaRewriter"
 '   TEXTJOIN(d,TRUE,A1:A3)      ->  MID(IF(A1="","",d&A1)&...,LEN(d)+1,32767)
 '   MAXIFS(m,r1,c1,...)         ->  IFERROR(AGGREGATE(14,6,m/(ISNUMBER(m)*(cond1)*...),1),0)
 '   MINIFS(m,r1,c1,...)         ->  the same with AGGREGATE(15,...)
+'   XLOOKUP(x,la,ra)            ->  INDEX(ra,MATCH(x,la,0))
+'   XLOOKUP(x,la,ra,nf)         ->  IF(ISNA(MATCH(x,la,0)),nf,INDEX(ra,MATCH(x,la,0)))
+'   XMATCH(x,la)                ->  MATCH(x,la,0)
+'   SINGLE(x)  (shown as @x)    ->  x, where Excel 2016 intersects implicitly anyway
 '
 ' Also: PlanArrayEntry splits array formulas longer than 255 characters into
 ' a short first formula plus replacements (see Downgrade.WriteArrayFormula).
@@ -38,7 +42,14 @@ Private Const UNSUPPORTED As String = "|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|TEXTJOIN
     "|REGEXREPLACE|TRIMRANGE|FIELDVALUE|TRANSLATE|DETECTLANGUAGE|COPILOT|"
 
 ' Functions that have a rewrite rule here
-Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|MAXIFS|MINIFS|"
+Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|MAXIFS|MINIFS|XLOOKUP|XMATCH|SINGLE|"
+
+' Groups of unsupported functions, for the explanation in the report
+Private Const SPILLERS As String = "|FILTER|UNIQUE|SORT|SORTBY|SEQUENCE|RANDARRAY|VSTACK|HSTACK" & _
+    "|TOCOL|TOROW|WRAPROWS|WRAPCOLS|TAKE|DROP|CHOOSEROWS|CHOOSECOLS|EXPAND|TEXTSPLIT|GROUPBY" & _
+    "|PIVOTBY|TRIMRANGE|"
+Private Const LAMBDAS As String = "|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|ISOMITTED|"
+Private Const ONLINE As String = "|STOCKHISTORY|IMAGE|FIELDVALUE|TRANSLATE|DETECTLANGUAGE|COPILOT|"
 
 ' Array formula entry (Range.FormulaArray) accepts at most this many characters
 Public Const ARRAY_FORMULA_LIMIT As Long = 255
@@ -59,13 +70,16 @@ Private m_names As Variant
 Private m_phCount As Long
 Private m_ph() As String
 Private m_rep() As String
+Private m_isArray As Boolean     ' the formula is an array formula (Ctrl+Shift+Enter)
+Private m_callDepth As Long      ' number of function calls enclosing the call being rewritten
 
 ' Converts one formula (including the leading "=").
 ' Returns DG_UNCHANGED, DG_CONVERTED or DG_DEFERRED; newFormula receives the
 ' result (the original when not converted) and note the reason for deferral.
 Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As String, _
-                                 ByRef note As String) As Long
-    Dim toks() As FToken, cnt As Long, body As String, result As String, leftovers As String
+                                 ByRef note As String, _
+                                 Optional ByVal isArrayFormula As Boolean = False) As Long
+    Dim toks() As FToken, cnt As Long, body As String, result As String
 
     newFormula = formula
     note = ""
@@ -73,14 +87,15 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
     If Left$(formula, 1) <> "=" Then Exit Function
     body = Mid$(formula, 2)
     Set m_reasons = New Collection
+    m_isArray = isArrayFormula
+    m_callDepth = 0
 
     On Error GoTo ParseFailed
     cnt = Tokenize(body, toks)
     result = RewriteSpan(toks, 1, cnt, True)
-    leftovers = UnsupportedFunctions(result)
+    ReportUnsupported result
     On Error GoTo 0
 
-    If leftovers <> "" Then AddReason "not supported yet: " & leftovers
     If m_reasons.Count > 0 Then
         note = JoinReasons()
         DowngradeFormula = DG_DEFERRED
@@ -187,6 +202,7 @@ Private Function RewriteCall(toks() As FToken, ByVal i As Long, ByVal b As Long,
 
     openIdx = i + 1
     closeIdx = MatchingClose(toks, openIdx, b)
+    m_callDepth = m_callDepth + 1
     If closeIdx > openIdx + 1 Then
         argStart = openIdx + 1
         For j = openIdx + 1 To closeIdx
@@ -202,6 +218,7 @@ Private Function RewriteCall(toks() As FToken, ByVal i As Long, ByVal b As Long,
             End If
         Next
     End If
+    m_callDepth = m_callDepth - 1
     RewriteCall = ApplyRule(toks(i).Text, args, n)
 End Function
 
@@ -213,6 +230,9 @@ Private Function ApplyRule(ByVal name As String, args() As String, ByVal n As Lo
     Case "TEXTJOIN": ApplyRule = RuleTextJoin(name, args, n)
     Case "MAXIFS":   ApplyRule = RuleMaxMinIfs(name, args, n, True)
     Case "MINIFS":   ApplyRule = RuleMaxMinIfs(name, args, n, False)
+    Case "XLOOKUP":  ApplyRule = RuleXLookup(name, args, n)
+    Case "XMATCH":   ApplyRule = RuleXMatch(name, args, n)
+    Case "SINGLE":   ApplyRule = RuleSingle(name, args, n)
     Case Else:       ApplyRule = RebuildCall(name, args, n)
     End Select
 End Function
@@ -545,6 +565,229 @@ Private Function SameShape(ByVal a As String, ByVal b As String) As Boolean
     End Select
 End Function
 
+' XLOOKUP(x, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])
+'   -> INDEX(return_array, MATCH(x, lookup_array, 0)), and with if_not_found
+'   -> IF(ISNA(MATCH(...)), if_not_found, INDEX(...)). IF(ISNA()) rather than
+' IFERROR, so that an error value in the found cell is returned as XLOOKUP does.
+' Only exact (0) and wildcard (2) matching, searching from the first item, and
+' plain single-row/column ranges of the same size.
+Private Function RuleXLookup(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim problem As String, wildcard As Boolean, x As String, la As String, ra As String, nf As String
+    Dim lr As Long, lc As Long, rr As Long, rc As Long, m As String, core As String
+
+    If n < 3 Or n > 6 Then
+        problem = "needs 3 to 6 arguments, found " & n
+    Else
+        problem = ModeProblem(args, n, 5, wildcard)
+    End If
+    If problem = "" Then
+        nf = ""
+        If n >= 4 Then nf = TrimWs(args(4))
+        x = LookupValue(args(1), wildcard, (nf <> ""), problem)
+    End If
+    If problem = "" Then
+        la = TrimWs(args(2))
+        ra = TrimWs(args(3))
+        problem = VectorShape("lookup_array", la, lr, lc)
+        If problem = "" Then problem = VectorShape("return_array", ra, rr, rc)
+    End If
+    If problem = "" Then
+        If lc = 1 Then                      ' a column (or a single cell)
+            If rc <> 1 Then
+                problem = "return_array " & ra & " has several columns; XLOOKUP would return several values"
+            ElseIf lr > 0 And rr > 0 And lr <> rr Then
+                problem = "lookup_array " & la & " and return_array " & ra & " have different sizes"
+            End If
+        ElseIf lr = 1 Then                  ' a row
+            If rr <> 1 Then
+                problem = "return_array " & ra & " has several rows; XLOOKUP would return several values"
+            ElseIf lc <> rc Then
+                problem = "lookup_array " & la & " and return_array " & ra & " have different sizes"
+            End If
+        Else
+            problem = "lookup_array " & la & " is not a single row or column"
+        End If
+    End If
+    If problem <> "" Then
+        AddReason "XLOOKUP: " & problem
+        RuleXLookup = RebuildCall(name, args, n)
+        Exit Function
+    End If
+
+    m = "MATCH(" & x & "," & la & ",0)"
+    core = "INDEX(" & ra & "," & m & ")"
+    If nf = "" Then
+        RuleXLookup = core
+    Else
+        RuleXLookup = "IF(ISNA(" & m & ")," & nf & "," & core & ")"
+    End If
+End Function
+
+' XMATCH(x, lookup_array, [match_mode], [search_mode]) -> MATCH(x, lookup_array, 0)
+Private Function RuleXMatch(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim problem As String, wildcard As Boolean, x As String, la As String, lr As Long, lc As Long
+
+    If n < 2 Or n > 4 Then
+        problem = "needs 2 to 4 arguments, found " & n
+    Else
+        problem = ModeProblem(args, n, 3, wildcard)
+    End If
+    If problem = "" Then x = LookupValue(args(1), wildcard, False, problem)
+    If problem = "" Then
+        la = TrimWs(args(2))
+        problem = VectorShape("lookup_array", la, lr, lc)
+        If problem = "" And lr <> 1 And lc <> 1 Then problem = "lookup_array " & la & " is not a single row or column"
+    End If
+    If problem <> "" Then
+        AddReason "XMATCH: " & problem
+        RuleXMatch = RebuildCall(name, args, n)
+        Exit Function
+    End If
+    RuleXMatch = "MATCH(" & x & "," & la & ",0)"
+End Function
+
+' SINGLE(x) is how files store the implicit intersection operator @x. Excel 2016
+' intersects implicitly wherever a single value is expected, so @ can be dropped
+' for single values, and outside any function in a normal (non-array) formula.
+' Inside a function that accepts ranges (SUM(@A1:A9)) dropping it would change
+' the result.
+Private Function RuleSingle(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim x As String, tt() As FToken, cnt As Long, r As RefInfo, ok As Boolean
+
+    If n = 1 Then
+        x = TrimWs(args(1))
+        cnt = Tokenize(x, tt)
+        If cnt = 1 Then
+            Select Case tt(1).Kind
+            Case TK_NUMBER, TK_STRING, TK_BOOL, TK_ERROR
+                ok = True
+            Case TK_REF
+                r = ParseRef(x)
+                ok = (r.Kind = REF_CELL) Or _
+                     (r.Kind = REF_TABLE And (InStr(1, x, "#This Row", vbTextCompare) > 0 Or InStr(x, "[@") > 0))
+            End Select
+        End If
+        If Not ok Then ok = (m_callDepth = 0 And Not m_isArray And x <> "")
+    End If
+    If Not ok Then
+        If n <> 1 Then
+            AddReason "SINGLE (@): needs one argument, found " & n
+        Else
+            AddReason "@" & x & ": in this position, Excel 2016 would use all values of " & x & _
+                      " instead of the one in the formula's row or column"
+        End If
+        RuleSingle = RebuildCall(name, args, n)
+        Exit Function
+    End If
+    RuleSingle = x
+End Function
+
+' Checks match_mode (args(mmIdx)) and search_mode (args(mmIdx + 1)) of XLOOKUP/XMATCH.
+Private Function ModeProblem(args() As String, ByVal n As Long, ByVal mmIdx As Long, _
+                             ByRef wildcard As Boolean) As String
+    Dim mm As String, sm As String
+    If n >= mmIdx Then mm = TrimWs(args(mmIdx))
+    If n >= mmIdx + 1 Then sm = TrimWs(args(mmIdx + 1))
+    wildcard = False
+    Select Case mm
+    Case "", "0"
+    Case "2"
+        wildcard = True
+    Case "-1", "1"
+        ModeProblem = "match_mode " & mm & " (exact match or next " & IIf(mm = "1", "larger", "smaller") & _
+                      " item) is not converted; MATCH would need sorted data"
+    Case Else
+        ModeProblem = "match_mode " & mm & " is only known when the formula runs"
+    End Select
+    If ModeProblem <> "" Then Exit Function
+    Select Case sm
+    Case "", "1"
+    Case "-1"
+        ModeProblem = "search_mode -1 (last match) is not converted"
+    Case "2", "-2"
+        ModeProblem = "search_mode " & sm & " (binary search) is not converted"
+    Case Else
+        ModeProblem = "search_mode " & sm & " is only known when the formula runs"
+    End Select
+End Function
+
+' The lookup value as a MATCH argument. MATCH(...,0) treats *, ? and ~ as
+' wildcards, XLOOKUP's exact match does not: they are escaped in text written
+' in the formula. repeated = the value appears twice in the result.
+Private Function LookupValue(ByVal arg As String, ByVal wildcard As Boolean, ByVal repeated As Boolean, _
+                             ByRef problem As String) As String
+    Dim x As String, tt() As FToken, cnt As Long, j As Long, s As String
+
+    x = TrimWs(arg)
+    If x = "" Then
+        problem = "empty lookup value"
+        Exit Function
+    End If
+    cnt = Tokenize(x, tt)
+    If MayReturnArray(tt, cnt) Then
+        problem = "lookup value " & x & " may contain several values; the result would spill into several cells"
+        Exit Function
+    End If
+    If repeated Then
+        For j = 1 To cnt
+            If tt(j).Kind = TK_FUNC Then
+                If InStr(RANDOM_FUNCS, "|" & BaseName(tt(j).Text) & "|") > 0 Then
+                    problem = "lookup value uses " & BaseName(tt(j).Text) & ", which would differ between the two MATCHes"
+                    Exit Function
+                End If
+            End If
+        Next
+    End If
+    If Not wildcard And cnt = 1 And tt(1).Kind = TK_STRING Then
+        s = Mid$(x, 2, Len(x) - 2)
+        s = Replace(s, "~", "~~")
+        s = Replace(s, "*", "~*")
+        s = Replace(s, "?", "~?")
+        x = """" & s & """"
+    End If
+    LookupValue = x
+End Function
+
+' Size of a plain range argument (rows/cols; -1 = unknown, for table columns).
+' Returns "" or the reason why the argument cannot be used.
+Private Function VectorShape(ByVal role As String, ByVal t As String, ByRef rows As Long, ByRef cols As Long) As String
+    Dim tt() As FToken, cnt As Long, r As RefInfo, br As String
+
+    If t = "" Then
+        VectorShape = "empty " & role
+        Exit Function
+    End If
+    cnt = Tokenize(t, tt)
+    If cnt <> 1 Or tt(1).Kind <> TK_REF Then
+        VectorShape = role & " " & t & " is calculated; only plain ranges are converted"
+        Exit Function
+    End If
+    r = ParseRef(t)
+    Select Case r.Kind
+    Case REF_CELL, REF_AREA
+        rows = r.Row2 - r.Row1 + 1
+        cols = r.Col2 - r.Col1 + 1
+    Case REF_COLS
+        rows = MAX_ROWS
+        cols = r.Col2 - r.Col1 + 1
+    Case REF_ROWS
+        rows = r.Row2 - r.Row1 + 1
+        cols = MAX_COLS
+    Case REF_TABLE
+        br = Mid$(t, InStr(t, "["))
+        If br Like "[[]*]" And InStr(2, br, "[") = 0 And Mid$(br, 2, 1) <> "#" Then
+            rows = -1                      ' one column of a table
+            cols = 1
+        Else
+            VectorShape = role & " " & t & " may span several columns; only single table columns are converted"
+        End If
+    Case REF_NAME
+        VectorShape = role & " " & t & " is a defined name; its size is unknown"
+    Case Else
+        VectorShape = "unsupported " & role & " " & t
+    End Select
+End Function
+
 ' Expression safe to use as an operand: wrapped in parentheses unless atomic.
 Private Function Operand(ByVal expr As String) As String
     Operand = TrimWs(expr)
@@ -835,25 +1078,48 @@ Private Function NestingDepth(ByVal body As String) As Long
     NestingDepth = best
 End Function
 
-' Comma-separated list of functions in body that Excel 2016 lacks and that
-' have no rule here (failed rules already explain themselves).
-Private Function UnsupportedFunctions(ByVal body As String) As String
-    Dim tt() As FToken, cnt As Long, j As Long, base As String, found As String
+' Adds a reason for every function in body that Excel 2016 lacks and that has
+' no rule here (failed rules already explain themselves), and for spill
+' references (A1#).
+Private Sub ReportUnsupported(ByVal body As String)
+    Dim tt() As FToken, cnt As Long, j As Long, base As String
 
     cnt = Tokenize(body, tt)
-    found = "|"
     For j = 1 To cnt
         If tt(j).Kind = TK_FUNC Then
             base = BaseName(tt(j).Text)
             If InStr(HANDLED, "|" & base & "|") = 0 Then
                 If InStr(UNSUPPORTED, "|" & base & "|") > 0 Or HasFuturePrefix(tt(j).Text) Then
-                    If InStr(found, "|" & base & "|") = 0 Then found = found & base & "|"
+                    AddReason base & ": " & Explanation(base)
                 End If
+            End If
+        ElseIf tt(j).Kind = TK_REF Then
+            If Right$(tt(j).Text, 1) = "#" Then
+                AddReason tt(j).Text & ": refers to a spilled range; Excel 2016 has no spilling"
             End If
         End If
     Next
-    If found <> "|" Then
-        UnsupportedFunctions = Replace(Mid$(found, 2, Len(found) - 2), "|", ", ")
+End Sub
+
+' Why a function is not converted.
+Private Function Explanation(ByVal base As String) As String
+    Dim key As String
+    key = "|" & base & "|"
+    If InStr(SPILLERS, key) > 0 Then
+        Explanation = "returns several values that spill into neighbouring cells; " & _
+                      "Excel 2016 cannot spill, so this must be rebuilt by hand"
+    ElseIf base = "ANCHORARRAY" Then
+        Explanation = "refers to a spilled range (A1#); Excel 2016 has no spilling"
+    ElseIf base = "LET" Then
+        Explanation = "names defined inside a formula are not converted yet"
+    ElseIf InStr(LAMBDAS, key) > 0 Then
+        Explanation = "LAMBDA functions have no equivalent in Excel 2016"
+    ElseIf InStr(ONLINE, key) > 0 Then
+        Explanation = "needs an online service or data type that Excel 2016 does not have"
+    ElseIf Left$(base, 5) = "REGEX" Then
+        Explanation = "regular expressions are not available in Excel 2016 formulas"
+    Else
+        Explanation = "not available in Excel 2016; no automatic conversion"
     End If
 End Function
 

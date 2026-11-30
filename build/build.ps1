@@ -160,7 +160,7 @@ try {
             # From PowerShell, FormulaArray wants the *local* list separator ({0}); VBA always uses ","
             @('A6', ("=SUM(REPLACE('My, sheet'!A1:A3>1{0}1{0}TRUE{0}0))" -f $xl.International(5)), '2', $true),
             @('A7', "=_xlfn.CONCAT('My, sheet'!A:A)",                                                '#NAME?', $false),
-            @('A8', "=_xlfn.XLOOKUP(2,'My, sheet'!A1:A3,'My, sheet'!B1:B3)",                         '#NAME?', $false),
+            @('A8', "=_xlfn.XLOOKUP(2,'My, sheet'!A1:A3,'My, sheet'!B1:B3)",                         'b',     $false),
             @('A9', "=_xlfn.SWITCH('My, sheet'!B2,`"a`",1,`"b`",2,9)",                               '2',     $false),
             @('A10', "=_xlfn.SWITCH('My, sheet'!B3,`"a`",1,`"b`",2)",                                '#N/A',  $false),
             @('A11', "=_xlfn.TEXTJOIN(`"-`",TRUE,'My, sheet'!C1:C3)",                                'x-y',   $false),
@@ -170,7 +170,16 @@ try {
             @('A16', "=_xlfn.MINIFS('My, sheet'!A1:A3,'My, sheet'!A1:A3,`">0`")",                    '2',     $false),
             @('A17', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"zzz`")",                   '0',     $false),
             @('A18', "=_xlfn.MINIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"A`",'My, sheet'!A1:A3,`">=5`")", '5', $false),
-            @('A19', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"a*`")",                    '#NAME?', $false)
+            @('A19', "=_xlfn.MAXIFS('My, sheet'!A1:A3,'My, sheet'!B1:B3,`"a*`")",                    '#NAME?', $false),
+            @('A20', "=_xlfn.XLOOKUP(`"c`",'My, sheet'!B1:B3,'My, sheet'!A1:A3,`"none`")",          '0',     $false),
+            @('A21', "=_xlfn.XLOOKUP(`"q`",'My, sheet'!B1:B3,'My, sheet'!A1:A3,`"none`")",          'none',  $false),
+            @('A22', "=_xlfn.XLOOKUP(`"a*`",'My, sheet'!B1:B3,'My, sheet'!A1:A3,`"none`")",         'none',  $false),
+            @('A23', "=_xlfn.XLOOKUP(`"a*`",'My, sheet'!B1:B3,'My, sheet'!A1:A3,`"none`",2)",       '5',     $false),
+            @('A24', "=_xlfn.XMATCH(`"B`",'My, sheet'!B1:B3)",                                       '2',     $false),
+            @('A25', "=_xlfn.XLOOKUP(1,'My, sheet'!A1:A3,'My, sheet'!B1:B3,,-1)",                    '#NAME?', $false),
+            @('B2',  "=_xlfn.SINGLE('My, sheet'!A1:A3)",                                             '2',     $false),
+            @('B3',  "=SUM(_xlfn.SINGLE('My, sheet'!A1:A3))",                                        '#NAME?', $false),
+            @('B4',  "=_xlfn._xlws.FILTER('My, sheet'!A1:A3,'My, sheet'!A1:A3>1)",                   '#NAME?', $false)
         )
         # A long array formula: as long as Excel still accepts for entry (CHOOSE( is a
         # stand-in for _xlfn.IFS(, patched in the file below), so that the converted IF

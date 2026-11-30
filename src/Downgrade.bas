@@ -12,7 +12,7 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.3.0"
+Public Const XD_VERSION As String = "0.4.0"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
@@ -178,7 +178,7 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
     stats.Scanned = stats.Scanned + 1
     If Not FormulaMightNeedWork(f) Then Exit Sub
 
-    st = DowngradeFormula(f, nf, note)
+    st = DowngradeFormula(f, nf, note, isArr)
     If st = DG_UNCHANGED Then Exit Sub
     Dim first As String, ph() As String, rep() As String, problem As String
     If st = DG_CONVERTED And isArr Then
@@ -320,11 +320,19 @@ Private Sub WriteReport(ByVal ws As Worksheet, ByVal rows As Collection, ByRef s
     ws.Columns("E").ColumnWidth = 60
     ws.Columns("F").ColumnWidth = 60
 
-    On Error Resume Next   ' freezing panes needs a visible window
+    ' Freezing panes needs a visible window: in a hidden Excel (automation) it
+    ' saves a frozen pane without a position, and Excel then refuses to open the file.
+    If Not Application.Visible Then Exit Sub
+    On Error Resume Next
     ws.Activate
-    ActiveWindow.FreezePanes = False
-    ws.Range("A" & HEADER_ROW + 1).Select
-    ActiveWindow.FreezePanes = True
+    With ActiveWindow
+        .FreezePanes = False
+        .ScrollRow = 1
+        .ScrollColumn = 1
+        .SplitColumn = 0
+        .SplitRow = HEADER_ROW
+        .FreezePanes = True
+    End With
     ws.Range("A1").Select
 End Sub
 
