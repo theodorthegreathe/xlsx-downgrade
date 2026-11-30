@@ -5,7 +5,8 @@ A VBA macro that rewrites formulas using functions introduced in Excel 2019 / Mi
 with no add-in or runtime dependency: the converted file is a normal workbook.
 
 > Status: `IFS`, `SWITCH`, `CONCAT`, `TEXTJOIN`, `MAXIFS`, `MINIFS`, simple `XLOOKUP` and
-> `XMATCH`, and `@` are converted; other new functions are reported with an explanation.
+> `XMATCH`, and `@` are converted, in cells, defined names, conditional formatting and data
+> validation; other new functions are reported with an explanation.
 
 ## The problem
 
@@ -13,37 +14,52 @@ Newer Excel stores such functions with an `_xlfn.` prefix (e.g. `_xlfn.IFS(...)`
 Excel 2016 does not know them: the cell shows the last saved value until it recalculates,
 then `#NAME?`. Microsoft offers no fix for Excel 2016.
 
-## Installation (once)
+## How to use it
 
-The macro is a single VBA module, `xlsx-downgrade.bas`, installed into your
-**Personal Macro Workbook** (`PERSONAL.XLSB`), so it is available in every workbook.
+Nothing needs to be installed. For each use, the macro is loaded into a temporary blank
+workbook, which you close afterwards.
 
 1. Download `xlsx-downgrade.bas` from the [Releases](../../releases) page.
-2. If you have never used the Personal Macro Workbook, create it first:
-   **View → Macros → Record Macro**, set *Store macro in* to **Personal Macro Workbook**, **OK**,
-   then immediately **View → Macros → Stop Recording**.
-3. Press **Alt+F11** to open the VBA editor. In the *Project* pane, select **VBAProject (PERSONAL.XLSB)**.
-4. **File → Import File...** and choose `xlsx-downgrade.bas`. A module **XlsxDowngrade** appears.
-5. Close the VBA editor. When you close Excel, answer **Save** to the question about the Personal Macro Workbook.
+2. Open the workbook you want to convert.
+3. Create a new blank workbook (**Ctrl+N**). It only holds the macro for now, e.g. *Book1*.
+4. Press **Alt+F11** to open the VBA editor. In the *Project* pane on the left, click
+   **VBAProject (Book1)**, then **File → Import File...** and choose `xlsx-downgrade.bas`.
+   Close the VBA editor.
+5. Switch back to the workbook you want to convert (**View → Switch Windows**).
+6. Press **Alt+F8**, choose **'Book1'!DowngradeActiveWorkbook** and click **Run**.
+   (If it is not listed, set *Macros in* to *All Open Workbooks*.)
+7. Answer the two questions:
+   - **Yes - convert:** a copy `<name> (Excel 2016).xlsx` is created next to the original and
+     converted. A **Downgrade report** sheet is added to the copy. The original is never changed.
+   - **No - dry run:** nothing is changed; the report opens in a new workbook.
+   - The second question offers to make the workbook independent of regional settings
+     (see [below](#regional-settings-optional)).
+8. Close *Book1* without saving. Nothing stays behind.
 
-Optional: add a button via **File → Options → Quick Access Toolbar → Choose commands from: Macros →
+The report lists every affected cell, name and rule: original formula, new formula, or why it
+was not converted.
+
+If Excel does not let you run the macro, macros are probably disabled by your organisation's
+policy; the tool cannot work then.
+
+### Advanced: keep the macro available in every workbook
+
+If you convert files often, you can store the macro in your **Personal Macro Workbook**
+(`PERSONAL.XLSB`), a hidden workbook that Excel opens at every start.
+
+1. If you have never used it, create it first: **View → Macros → Record Macro**, set
+   *Store macro in* to **Personal Macro Workbook**, **OK**, then immediately
+   **View → Macros → Stop Recording**.
+2. In the VBA editor (**Alt+F11**), select **VBAProject (PERSONAL.XLSB)** and import
+   `xlsx-downgrade.bas` as above. A module **XlsxDowngrade** appears.
+3. When you close Excel, answer **Save** to the question about the Personal Macro Workbook.
+
+The macro is then listed as **PERSONAL.XLSB!DowngradeActiveWorkbook** in **Alt+F8**. Optionally
+add a button: **File → Options → Quick Access Toolbar → Choose commands from: Macros →
 PERSONAL.XLSB!DowngradeActiveWorkbook → Add**.
 
 **Updating:** in the VBA editor, right-click the module **XlsxDowngrade → Remove** (answer *No* to
 exporting), then import the new `.bas` file.
-
-## Usage
-
-1. Open the workbook you want to convert and make it the active window.
-2. Press **Alt+F8**, choose **PERSONAL.XLSB!DowngradeActiveWorkbook**, **Run**.
-3. Choose:
-   - **Yes - convert:** a copy `<name> (Excel 2016).xlsx` is created next to the original and
-     converted. A **Downgrade report** sheet is added to the copy. The original is never changed.
-   - **No - dry run:** nothing is changed; the report opens in a new workbook.
-4. A second question offers to make the workbook independent of regional settings
-   (see below).
-
-The report lists every affected cell: original formula, new formula, or why it was not converted.
 
 ## Regional settings (optional)
 
@@ -60,7 +76,9 @@ that opens it:
 - **Decimal separators:** `SUBSTITUTE(FIXED(x,2,TRUE),".",".")` was meant to produce a decimal
   point, but only replaces the separator of the author's computer. It becomes
   `SUBSTITUTE(FIXED(x,2,TRUE),MID(1/2,2,1),".")`: `MID(1/2,2,1)` is the separator of whichever
-  computer calculates it.
+  computer calculates it. The same intent written in ways that cannot be repaired automatically
+  (`SUBSTITUTE(x&"",",",".")`, `SUBSTITUTE(TEXT(x,"0,00"),",",".")`, `FIXED` with thousands
+  separators) is reported with a suggestion.
 - **Cells in the system date format** (Excel's default for dates, shown as `13.11.2026`,
   `11/13/2026` or `2026-11-13` depending on the computer) get the fixed format `yyyy-mm-dd`.
   Custom formats such as `dd.mm.yyyy` are already the same everywhere and are not changed.
@@ -90,6 +108,14 @@ Excel 2016 cannot spill, so this must be rebuilt by hand"*.
 
 A cell is only changed when *all* new functions in it can be converted. Results longer than
 8192 characters or nested deeper than 64 levels are reported instead of written.
+
+Besides cells, the same conversions apply to formulas in **defined names** (named formulas such
+as `Rate` = `=0.21`, used as `=A1*Rate`), **conditional formatting** rules and **data
+validation** rules. Each rewritten rule is read back and compared with what was intended; if
+Excel stored anything else, the original rule is restored and the case is reported.
+
+Excel 2016 also keeps hidden names such as `_xlfn.IFS` for new functions it found in a file.
+They are harmless (hidden, unused) and cannot be removed by a macro, so they stay.
 
 **Array formulas** (Ctrl+Shift+Enter) are rewritten too. Excel's VBA accepts at most 255
 characters for them, counted in the internal R1C1 form, which is longer than what you see.
@@ -123,8 +149,8 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
    - *Regional settings* (0.5, optional): date formats in `TEXT()`, the decimal separator in
      `SUBSTITUTE(FIXED())`, cells in the system date format. Next: number formats in `TEXT()`
      with an explicit choice of the author's language.
-3. **Coverage beyond cells**: formulas in defined names, conditional formatting and data
-   validation; removing the hidden `_xlfn.*` names Excel 2016 leaves behind.
+3. **Coverage beyond cells** *(done, 0.6)*: formulas in defined names, conditional formatting
+   and data validation. (Removing Excel's hidden `_xlfn.*` names is not possible from a macro.)
 4. **Add-in packaging** *(low priority)*: an `.xlam` with its own ribbon button, as an
    alternative to the `.bas` (downloaded add-ins must be unblocked once; some IT policies block them).
 5. **Excel 2007 target** *(last, feasible)*: a selectable target level. Mostly mechanical:

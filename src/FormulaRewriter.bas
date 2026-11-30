@@ -149,7 +149,7 @@ Public Function FormulaMightNeedWork(ByVal formula As String, _
                                      Optional ByVal portable As Boolean = False) As Boolean
     Dim u As String, i As Long
     u = UCase$(formula)
-    If portable And (InStr(u, "TEXT(") > 0 Or InStr(u, "FIXED(") > 0) Then
+    If portable And (InStr(u, "TEXT(") > 0 Or InStr(u, "FIXED(") > 0 Or InStr(u, "SUBSTITUTE(") > 0) Then
         FormulaMightNeedWork = True
         Exit Function
     End If
@@ -719,7 +719,7 @@ End Function
 ' can only mean the decimal separator, which is the local one. MID(1/2,2,1) is
 ' the local decimal separator on every computer.
 Private Function RuleSubstitute(ByVal name As String, args() As String, ByVal n As Long) As String
-    Dim fa() As String, fn As Long, old As String, nc As String
+    Dim fa() As String, fn As Long, old As String, nc As String, problem As String
 
     If n >= 3 Then
         old = TrimWs(args(2))
@@ -729,9 +729,47 @@ Private Function RuleSubstitute(ByVal name As String, args() As String, ByVal n 
                 nc = UCase$(TrimWs(fa(3)))
                 If nc = "TRUE" Or (IsPlainNumber(nc) And Val(nc) <> 0) Then args(2) = "MID(1/2,2,1)"
             End If
+            If args(2) <> "MID(1/2,2,1)" Then
+                ' the same intent with conversions that cannot be repaired automatically
+                problem = NumberToTextIssue(TrimWs(args(1)))
+                If problem <> "" Then
+                    AddWarning "SUBSTITUTE(...," & old & ",...) looks like a decimal separator fix, but " & problem & _
+                               "; SUBSTITUTE(FIXED(x,2,TRUE),MID(1/2,2,1),""."") works on every computer"
+                End If
+            End If
         End If
     End If
     RuleSubstitute = RebuildCall(name, args, n)
+End Function
+
+' Why converting a number to text this way depends on the regional settings, or "".
+Private Function NumberToTextIssue(ByVal t As String) As String
+    Dim fa() As String, fn As Long, fmt As String, nc As String
+
+    If Right$(t, 3) = "&""""" Or Left$(t, 3) = """""&" Then
+        NumberToTextIssue = "&"""" writes numbers with the decimal separator of each computer"
+        Exit Function
+    End If
+    fn = CallArgs(t, "FIXED", fa)
+    If fn >= 1 Then
+        If fn >= 3 Then nc = UCase$(TrimWs(fa(3)))
+        If Not (nc = "TRUE" Or (IsPlainNumber(nc) And Val(nc) <> 0)) Then
+            NumberToTextIssue = "FIXED without TRUE as third argument also adds thousands separators, " & _
+                                "which differ between computers"
+        End If
+        Exit Function
+    End If
+    fn = CallArgs(t, "TEXT", fa)
+    If fn = 2 Then
+        fmt = TrimWs(fa(2))
+        If Left$(fmt, 1) = """" And (InStr(fmt, "0") > 0 Or InStr(fmt, "#") > 0) Then
+            NumberToTextIssue = "the number format " & fmt & " in TEXT is read with the separators of each computer"
+        End If
+        Exit Function
+    End If
+    If CallArgs(t, "DOLLAR", fa) >= 1 Then
+        NumberToTextIssue = "DOLLAR uses the currency and separators of each computer"
+    End If
 End Function
 
 ' TEXT(value,"<date/time format>") -> YEAR(value)&"-"&TEXT(MONTH(value),"00")...

@@ -24,7 +24,7 @@ function Set-FormulaTextInPackage([string]$Path, [string]$Find, [string]$Replace
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::Open($Path, 'Update')
     try {
-        foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -like 'xl/worksheets/*.xml' })) {
+        foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -like 'xl/worksheets/*.xml' -or $_.FullName -eq 'xl/workbook.xml' })) {
             $reader = New-Object IO.StreamReader($entry.Open())
             $xml = $reader.ReadToEnd(); $reader.Close()
             if ($xml.Contains($Find)) {
@@ -33,6 +33,21 @@ function Set-FormulaTextInPackage([string]$Path, [string]$Find, [string]$Replace
                 $writer = New-Object IO.StreamWriter($zip.CreateEntry($name).Open(), (New-Object Text.UTF8Encoding($false)))
                 $writer.Write($xml.Replace($Find, $Replace)); $writer.Close()
             }
+        }
+    } finally { $zip.Dispose() }
+}
+
+# Conditional formatting ("cf: ...") and data validation ("dv: ...") formulas as stored in the sheets.
+function Get-RuleFormulas([string]$Path) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -like 'xl/worksheets/*.xml' })) {
+            $reader = New-Object IO.StreamReader($entry.Open()); $xml = $reader.ReadToEnd(); $reader.Close()
+            [regex]::Matches($xml, '<cfRule[^>]*>\s*<formula>([^<]*)</formula>') | ForEach-Object { 'cf: ' + $_.Groups[1].Value }
+            # rules referring to other sheets are stored in the Excel 2010 extension
+            [regex]::Matches($xml, '<x14:cfRule[^>]*>\s*<xm:f>([^<]*)</xm:f>') | ForEach-Object { 'cf: ' + $_.Groups[1].Value }
+            [regex]::Matches($xml, '<dataValidation [^>]*>\s*<formula1>([^<]*)</formula1>') | ForEach-Object { 'dv: ' + $_.Groups[1].Value }
         }
     } finally { $zip.Dispose() }
 }
@@ -71,8 +86,8 @@ function New-CombinedModule([string[]]$Modules, [string]$Version) {
         "'",
         "' Rewrites Excel 2019/365 functions (IFS, SWITCH, CONCAT, TEXTJOIN, MAXIFS, MINIFS,",
         "' XLOOKUP, XMATCH, @) so that workbooks work in Excel 2010-2016, and optionally makes",
-        "' date formats independent of regional settings. Install into PERSONAL.XLSB (see README),",
-        "' then Alt+F8 -> PERSONAL.XLSB!DowngradeActiveWorkbook.",
+        "' date formats independent of regional settings. Import into a blank workbook (or",
+        "' PERSONAL.XLSB), activate the workbook to convert, Alt+F8 -> DowngradeActiveWorkbook.",
         "'",
         'Option Explicit',
         '')
@@ -91,10 +106,21 @@ $excelVersion = '16.0'
 $secKey = "HKCU:\Software\Microsoft\Office\$excelVersion\Excel\Security"
 $oldVbom = $null
 if (Test-Path $secKey) { $oldVbom = (Get-ItemProperty $secKey -Name AccessVBOM -ErrorAction SilentlyContinue).AccessVBOM }
+# A marker remembers the original setting while the build has it switched on, so a
+# build that was interrupted before restoring it is cleaned up by the next one.
+$vbomMarker = Join-Path ([IO.Path]::GetTempPath()) 'xlsx-downgrade-vbom-original.txt'
+if (Test-Path $vbomMarker) {
+    $saved = (Get-Content $vbomMarker -Raw).Trim()
+    $oldVbom = if ($saved -eq 'absent') { $null } else { [int]$saved }
+    Write-Host "Previous build was interrupted; the original VBA access setting ($saved) will be restored."
+}
 $changedVbom = $false
 if ($oldVbom -ne 1) {
     if (-not $EnableVbaAccess) {
         throw "Excel does not allow access to the VBA project object model. Enable 'Trust access to the VBA project object model' in Excel's Trust Center, or run with -EnableVbaAccess."
+    }
+    if (-not (Test-Path $vbomMarker)) {
+        Set-Content -Path $vbomMarker -Value $(if ($null -eq $oldVbom) { 'absent' } else { "$oldVbom" }) -Encoding ascii
     }
     if (-not (Test-Path $secKey)) { New-Item -Path $secKey | Out-Null }
     Set-ItemProperty -Path $secKey -Name AccessVBOM -Value 1 -Type DWord
@@ -209,10 +235,31 @@ try {
             if ($c[3]) { $main.Range($c[0]).FormulaArray = $c[1] } else { $main.Range($c[0]).Formula = $c[1] }
         }
         # C4: entering =DATE() applies the system short date format (differs per computer)
+
+        # Formulas outside cells. HLOOKUP( is a stand-in for _xlfn.IFS(, patched below.
+        # Conditional formatting and validation take local separators, relative to the active cell.
+        $main.Activate()
+        $grade = "=HLOOKUP('My, sheet'!`$A`$1>3{0}`"big`"{0}TRUE{0}`"small`")"
+        try { [void]$s.Names.Add('Grade', ($grade -f ',')) } catch { [void]$s.Names.Add('Grade', ($grade -f $sep)) }
+        $main.Range('F1').Formula = '=Grade'
+        [void]$main.Range('D1').Select()
+        $fc = $main.Range('D1:D3').FormatConditions.Add(2, [Type]::Missing, ("=HLOOKUP('My, sheet'!A1>1{0}TRUE{0}TRUE{0}FALSE)" -f $sep))
+        $fc.Interior.Color = 255
+        [void]$main.Range('E1').Select()
+        # (validation refuses formulas that evaluate to an error, so the stand-in must not)
+        $dvFormula = "=CHOOSE(1{0}E1>0{0}TRUE{0}FALSE)"     # -> _xlfn.IFS(1,E1>0,TRUE,FALSE)
+        try { $main.Range('E1:E3').Validation.Add(7, 1, 1, ($dvFormula -f $sep)) }
+        catch { $main.Range('E1:E3').Validation.Add(7, 1, 1, ($dvFormula -f ',')) }
+        [void]$main.Range('A1').Select()
         $s.SaveAs($sample, 51)   # 51 = xlOpenXMLWorkbook (.xlsx)
         $s.Close($false)
         Set-FormulaTextInPackage -Path $sample -Find 'REPLACE(' -Replace '_xlfn.IFS('
         Set-FormulaTextInPackage -Path $sample -Find 'CHOOSE(' -Replace '_xlfn.IFS('
+        Set-FormulaTextInPackage -Path $sample -Find 'HLOOKUP(' -Replace '_xlfn.IFS('
+        # hidden names as Excel 2010-2016 save them for new functions found in a file
+        Set-FormulaTextInPackage -Path $sample -Find '<definedNames>' -Replace ('<definedNames>' +
+            '<definedName name="_xlfn.CONCAT" hidden="1">#NAME?</definedName>' +
+            '<definedName name="_xlfn.IFS" hidden="1">#NAME?</definedName>')
 
         $summary = $xl.Run("$macroWb!DowngradeFile", $sample, $false, $true)
         Write-Host "End-to-end: $($summary -replace "`r?`n", ' | ')"
@@ -228,9 +275,48 @@ try {
             $shown = if ($c[3]) { "{" + $cell.FormulaArray + "}  (" + $cell.FormulaArray.Length + " chars)" } else { $cell.Formula }
             Write-Host ("  {0} {1}: {2,-8} {3}" -f ($(if ($ok) { 'ok  ' } else { 'FAIL' })), $c[0], $cell.Text, $shown)
         }
+        # formulas outside cells: converted, and still doing their job
+        $nameDef = $cw.Names.Item('Grade').RefersTo
+        $cfDef = $m.Range('D1').FormatConditions.Item(1).Formula1
+        $dvDef = $m.Range('E2').Validation.Formula1
+        $checks = @(
+            @('name Grade',              (($nameDef -notmatch 'xlfn') -and $m.Range('F1').Text -eq 'big'), "$nameDef -> F1=$($m.Range('F1').Text)"),
+            @('conditional formatting',  (($cfDef -notmatch 'xlfn') -and $m.Range('D1').FormatConditions.Item(1).Interior.Color -eq 255),
+                                          "$cfDef (still red)"),
+            @('data validation',         ($dvDef -notmatch 'xlfn'), $dvDef)
+        )
+        foreach ($k in $checks) {
+            if (-not $k[1]) { $failed = $true }
+            Write-Host ("  {0} {1}: {2}" -f ($(if ($k[1]) { 'ok  ' } else { 'FAIL' })), $k[0], $k[2])
+        }
         $report = $cw.Worksheets.Item('Downgrade report')
         Write-Host ("  report sheet: converted={0}, not converted={1}" -f $report.Range('B6').Text, $report.Range('B7').Text)
+        $lastRow = $report.UsedRange.Row + $report.UsedRange.Rows.Count - 1
+        $hidden = @()
+        for ($r = 10; $r -le $lastRow; $r++) {
+            $where = $report.Cells.Item($r, 2).Text
+            if ($where -like 'hidden name*') { $hidden += "$($where.Substring(12)) $($report.Cells.Item($r, 3).Text)" }
+            elseif ($where -match '^(name|conditional|data validation)') {
+                Write-Host ("       report: {0} | {1} | {2} -> {3} | {4}" -f $where, $report.Cells.Item($r, 3).Text,
+                    $report.Cells.Item($r, 4).Text, $report.Cells.Item($r, 5).Text, $report.Cells.Item($r, 6).Text)
+            }
+        }
         $cw.Close($false)
+        # hidden "_xlfn.<function>" names Excel saves in the file: none for converted functions
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($copy)
+        try { $r = New-Object IO.StreamReader($zip.GetEntry('xl/workbook.xml').Open()); $wbXml = $r.ReadToEnd(); $r.Close() } finally { $zip.Dispose() }
+        # rule formulas as stored in the file (relative to the rule's range, independent of any active cell)
+        $rules = Get-RuleFormulas $copy
+        $rulesOk = ($rules -contains "cf: IF('My, sheet'!A1&gt;1,TRUE,FALSE)") -and ($rules -contains 'dv: IF(1,E1&gt;0,FALSE)')
+        if (-not $rulesOk) { $failed = $true }
+        Write-Host ("  {0} rule formulas in the file: {1}  (before: {2})" -f ($(if ($rulesOk) { 'ok  ' } else { 'FAIL' })),
+            ($rules -join ' / '), ((Get-RuleFormulas $sample) -join ' / '))
+        $saved = @([regex]::Matches($wbXml, 'definedName name="(_xlfn\.[^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        # (Excel's hidden _xlfn names cannot be removed from VBA; they are harmless and stay)
+        $namesOk = ($wbXml -notmatch 'xd_translator')
+        if (-not $namesOk) { $failed = $true }
+        Write-Host ("  {0} no temporary sheet left; Excel's hidden names: {1}" -f ($(if ($namesOk) { 'ok  ' } else { 'FAIL' })), ($saved -join ', '))
     }
     $wb.Close($false)
 }
@@ -253,7 +339,10 @@ finally {
         else { Set-ItemProperty -Path $secKey -Name AccessVBOM -Value $oldVbom -Type DWord }
         $now = (Get-ItemProperty $secKey -Name AccessVBOM -ErrorAction SilentlyContinue).AccessVBOM
         if ($now -ne $oldVbom) { Write-Warning "Could not restore AccessVBOM (now '$now', was '$oldVbom')" }
-        else { Write-Host 'Restored the VBA project access setting.' }
+        else {
+            Remove-Item $vbomMarker -ErrorAction SilentlyContinue
+            Write-Host 'Restored the VBA project access setting.'
+        }
     }
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

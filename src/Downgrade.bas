@@ -12,7 +12,7 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.5.0"
+Public Const XD_VERSION As String = "0.6.0"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
@@ -23,6 +23,8 @@ Private Const SYSTEM_DATE_FORMATS As String = "m/d/yyyy|m/d/yyyy h:mm|[$-F800]dd
 Private Const FIXED_DATE_FORMATS As String = "yyyy-mm-dd|yyyy-mm-dd hh:mm|yyyy-mm-dd"
 
 Private m_portableRun As Boolean   ' also make the workbook independent of regional settings
+Private m_translator As Worksheet  ' temporary sheet that translates local formulas to English
+Private Const TRANSLATOR_NAME As String = "xd_translator_tmp"
 
 Private Type RunStats
     Converted As Long
@@ -68,6 +70,8 @@ End Sub
 Public Function DowngradeFile(ByVal path As String, Optional ByVal dryRun As Boolean = False, _
                               Optional ByVal portable As Boolean = False) As String
     Dim src As Workbook
+    ' never stop with an error dialog: automation runs in a hidden Excel
+    On Error GoTo Failed
     m_portableRun = portable
     Set src = OpenWithoutEvents(path, True)
     If src Is Nothing Then
@@ -76,6 +80,11 @@ Public Function DowngradeFile(ByVal path As String, Optional ByVal dryRun As Boo
     End If
     DowngradeFile = RunDowngrade(src, dryRun, False)
     src.Close SaveChanges:=False
+    Exit Function
+Failed:
+    DowngradeFile = "Error: " & Err.Description
+    On Error Resume Next
+    If Not src Is Nothing Then src.Close SaveChanges:=False
 End Function
 
 ' Opens a workbook without running its Workbook_Open macro (relevant for .xlsm files).
@@ -97,6 +106,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     Dim target As Workbook, rows As New Collection, stats As RunStats
     Dim copyPath As String, errMsg As String, reportBook As Workbook
     Dim oldScreen As Boolean, oldEvents As Boolean, oldCalc As Long, oldAutoFill As Boolean
+    Dim wasSaved As Boolean, startSheet As Object
 
     If dryRun Then
         Set target = src
@@ -118,6 +128,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     oldEvents = Application.EnableEvents
     oldCalc = Application.Calculation
     oldAutoFill = Application.AutoCorrect.AutoFillFormulasInLists
+    wasSaved = src.Saved
 
     On Error GoTo Failed
     Application.ScreenUpdating = False
@@ -126,21 +137,37 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     Application.AutoCorrect.AutoFillFormulasInLists = False   ' no auto-fill in table columns
 
     ProcessWorkbook target, Not dryRun, rows, stats
+    ProcessNames target, Not dryRun, rows, stats
+    Set startSheet = target.ActiveSheet
+    CreateTranslator target
+    ProcessConditionalFormats target, Not dryRun, rows, stats
+    ProcessValidations target, Not dryRun, rows, stats
+    DeleteTranslator
+    startSheet.Select True            ' one selected sheet: grouped sheets refuse most changes
     If m_portableRun Then FixDateFormats target, Not dryRun, rows
 
 AfterWork:
-    On Error GoTo 0
+    On Error Resume Next                     ' cleanup must always run completely
+    DeleteTranslator
+    If dryRun Then src.Saved = wasSaved      ' the temporary translator sheet touched it
     Application.AutoCorrect.AutoFillFormulasInLists = oldAutoFill
     Application.Calculation = oldCalc
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
+    On Error GoTo 0
 
     If errMsg <> "" Then
-        RunDowngrade = "Stopped because of an error: " & errMsg & _
-                       IIf(dryRun, "", vbCrLf & "The copy " & copyPath & " was left open and not saved.")
+        If Not interactive And Not dryRun Then
+            target.Close SaveChanges:=False
+            RunDowngrade = "Stopped because of an error: " & errMsg & " (the copy was not saved)"
+        Else
+            RunDowngrade = "Stopped because of an error: " & errMsg & _
+                           IIf(dryRun, "", vbCrLf & "The copy " & copyPath & " was left open and not saved.")
+        End If
         Exit Function
     End If
 
+    On Error GoTo ReportFailed
     If dryRun Then
         Set reportBook = Workbooks.Add(xlWBATWorksheet)
         WriteReport reportBook.Worksheets(1), rows, stats, src, Nothing
@@ -156,6 +183,16 @@ AfterWork:
                        " could not be converted; " & stats.Failed & " rejected by Excel." & vbCrLf & _
                        "Saved as: " & copyPath & vbCrLf & _
                        "Details are on the """ & REPORT_SHEET & """ sheet. The original file was not changed."
+    End If
+    Exit Function
+
+ReportFailed:
+    RunDowngrade = "The formulas were processed, but the report could not be written: " & Err.Description & _
+                   IIf(dryRun, "", vbCrLf & "The copy " & copyPath & " was not saved.")
+    On Error Resume Next
+    If Not interactive Then
+        If Not dryRun Then target.Close SaveChanges:=False
+        If Not reportBook Is Nothing Then reportBook.Close SaveChanges:=False
     End If
     Exit Function
 
@@ -267,6 +304,472 @@ Failed:
     WriteArrayFormula = Err.Description
 End Function
 
+' ---------------------------------------------------------------------------
+' Formulas outside cells: defined names, conditional formatting, data validation
+
+Private Sub ProcessNames(ByVal wb As Workbook, ByVal doWrite As Boolean, _
+                         ByVal rows As Collection, ByRef stats As RunStats)
+    Dim nm As Name, f As String, nf As String, note As String, st As Long, problem As String
+
+    For Each nm In wb.Names
+        If Not IsSpecialName(nm.Name) Then
+            f = ""
+            On Error Resume Next
+            f = nm.RefersTo
+            On Error GoTo 0
+            If Left$(f, 1) = "=" And FormulaMightNeedWork(f, m_portableRun) Then
+                ' a name is evaluated like an array formula wherever it is used
+                st = DowngradeFormula(f, nf, note, True, m_portableRun)
+                If st = DG_CONVERTED And doWrite Then
+                    problem = ""
+                    On Error Resume Next
+                    nm.RefersTo = nf
+                    If Err.Number <> 0 Then problem = Err.Description
+                    On Error GoTo 0
+                    If problem <> "" Then
+                        st = DG_FAILED
+                        note = "Excel rejected the new formula: " & problem
+                    End If
+                End If
+                RecordOther rows, stats, NameScope(nm), "name " & Mid$(nm.Name, InStrRev(nm.Name, "!") + 1), _
+                            st, f, nf, note, doWrite
+            End If
+        End If
+    Next
+End Sub
+
+Private Sub ProcessConditionalFormats(ByVal wb As Workbook, ByVal doWrite As Boolean, _
+                                     ByVal rows As Collection, ByRef stats As RunStats)
+    Dim ws As Worksheet, fcs As Object, fc As Object, i As Long, n As Long, t As Long, op As Long
+    Dim l1 As String, l2 As String, e1 As String, e2 As String, n1 As String, n2 As String
+    Dim s1 As Long, s2 As Long, note As String, st As Long, addr As String, problem As String, own As Object
+
+    For Each ws In wb.Worksheets
+        n = 0
+        On Error Resume Next
+        Set fcs = ws.Cells.FormatConditions
+        n = fcs.Count
+        On Error GoTo 0
+        For i = 1 To n
+            t = 0: l1 = "": l2 = "": op = 0: addr = "": note = ""
+            Set fc = Nothing
+            On Error Resume Next
+            Set fc = fcs(i)
+            t = fc.Type
+            If t = xlExpression Or t = xlCellValue Then
+                l1 = fc.Formula1
+                l2 = fc.Formula2
+                op = fc.Operator
+                addr = fc.AppliesTo.Address(False, False)
+            End If
+            On Error GoTo 0
+            If t = xlExpression Or t = xlCellValue Then
+                s1 = ConvertLocal(wb, l1, e1, n1, note)
+                s2 = ConvertLocal(wb, l2, e2, n2, note)
+                st = CombinedStatus(s1, s2)
+                If st <> DG_UNCHANGED Then
+                    If st = DG_CONVERTED And doWrite Then
+                        problem = ""
+                        If s1 <> DG_CONVERTED Then n1 = l1
+                        If s2 <> DG_CONVERTED Then n2 = l2
+                        ' Modify takes local formulas, and only works reliably with
+                        ' positional arguments (named ones misplace references) on
+                        ' the rule taken from its own range, not from ws.Cells
+                        Set own = OwnRule(fc)
+                        If own Is Nothing Then
+                            problem = "the rule could not be located"
+                        Else
+                            problem = ModifyRule(own, t, op, n1, n2, l2 <> "", addr)
+                            If problem <> "" Then
+                                If ModifyRule(own, t, op, l1, l2, l2 <> "", addr) <> "" Then
+                                    problem = problem & " (the old rule could not be restored)"
+                                End If
+                            End If
+                        End If
+                        If problem <> "" Then
+                            st = DG_FAILED
+                            note = "Excel rejected the new formula: " & problem
+                        End If
+                    End If
+                    RecordOther rows, stats, ws.Name, "conditional formatting " & ShortAddress(addr), st, _
+                                JoinFormulas(e1, e2, l1, l2), JoinFormulas(NewOrOld(s1, e1, n1, l1), NewOrOld(s2, e2, n2, l2), "", ""), _
+                                note, doWrite
+                End If
+            End If
+        Next
+    Next
+End Sub
+
+Private Sub ProcessValidations(ByVal wb As Workbook, ByVal doWrite As Boolean, _
+                               ByVal rows As Collection, ByRef stats As RunStats)
+    Dim ws As Worksheet, all As Range, area As Range, c As Range, same As Range, done As Range, isect As Range
+
+    For Each ws In wb.Worksheets
+        Set all = Nothing
+        Set done = Nothing
+        On Error Resume Next
+        Set all = ws.Cells.SpecialCells(xlCellTypeAllValidation)
+        On Error GoTo 0
+        If Not all Is Nothing Then
+            For Each area In all.Areas
+                For Each c In area.Cells
+                    Set isect = Nothing
+                    If Not done Is Nothing Then Set isect = Intersect(c, done)
+                    If isect Is Nothing Then
+                        Set same = c
+                        On Error Resume Next
+                        Set same = c.SpecialCells(xlCellTypeSameValidation)
+                        On Error GoTo 0
+                        ProcessOneValidation wb, ws, same, doWrite, rows, stats
+                        If done Is Nothing Then Set done = same Else Set done = Union(done, same)
+                    End If
+                    ' usually the first cell's validation covers the whole area
+                    Set isect = Intersect(area, done)
+                    If Not isect Is Nothing Then
+                        If isect.CountLarge = area.CountLarge Then Exit For
+                    End If
+                Next
+            Next
+        End If
+    Next
+End Sub
+
+Private Sub ProcessOneValidation(ByVal wb As Workbook, ByVal ws As Worksheet, ByVal same As Range, _
+                                 ByVal doWrite As Boolean, ByVal rows As Collection, ByRef stats As RunStats)
+    Dim v As Validation, t As Long, op As Long, alert As Long
+    Dim l1 As String, l2 As String, e1 As String, e2 As String, n1 As String, n2 As String
+    Dim s1 As Long, s2 As Long, note As String, st As Long, problem As String, w1 As String, w2 As String
+
+    ' read from the top-left cell of the range that Modify is applied to
+    note = ""
+    On Error Resume Next
+    Set v = same.Areas(1).Cells(1, 1).Validation
+    t = v.Type
+    alert = v.AlertStyle
+    op = v.Operator
+    l1 = v.Formula1
+    l2 = v.Formula2
+    On Error GoTo 0
+
+    s1 = ConvertLocal(wb, l1, e1, n1, note)
+    s2 = ConvertLocal(wb, l2, e2, n2, note)
+    st = CombinedStatus(s1, s2)
+    If st = DG_UNCHANGED Then Exit Sub
+
+    If st = DG_CONVERTED And doWrite Then
+        ' Validation.Modify and Add take English formulas (reading gives local ones)
+        If s1 <> DG_CONVERTED Then n1 = l1
+        If s2 <> DG_CONVERTED Then n2 = l2
+        w1 = EnglishOf(wb, s1, e1, l1)
+        w2 = EnglishOf(wb, s2, e2, l2)
+        On Error Resume Next
+        If l2 <> "" Then
+            same.Validation.Modify Type:=t, AlertStyle:=alert, Operator:=op, Formula1:=w1, Formula2:=w2
+        Else
+            same.Validation.Modify Type:=t, AlertStyle:=alert, Operator:=op, Formula1:=w1
+        End If
+        If Err.Number <> 0 Then                    ' list and custom rules take no operator
+            Err.Clear
+            same.Validation.Modify Type:=t, AlertStyle:=alert, Formula1:=w1
+        End If
+        On Error GoTo 0
+        problem = ValidationStoredAs(same, n1, n2, l2 <> "")
+        If problem <> "" Then
+            problem = RecreateValidation(same, v, t, alert, op, w1, w2, n1, n2, _
+                                         EnglishOf(wb, DG_UNCHANGED, OldPart(e1, ""), l1), _
+                                         EnglishOf(wb, DG_UNCHANGED, OldPart(e2, ""), l2), l1, l2)
+        End If
+        If problem <> "" Then
+            st = DG_FAILED
+            note = "Excel rejected the new formula: " & problem
+        End If
+    End If
+    RecordOther rows, stats, ws.Name, "data validation " & ShortAddress(same.Address(False, False)), st, _
+                JoinFormulas(e1, e2, l1, l2), JoinFormulas(NewOrOld(s1, e1, n1, l1), NewOrOld(s2, e2, n2, l2), "", ""), _
+                note, doWrite
+End Sub
+
+' Sets the formulas of a conditional formatting rule and checks that Excel
+' stored exactly them. Returns "" or the problem.
+Private Function ModifyRule(ByVal fc As Object, ByVal t As Long, ByVal op As Long, ByVal f1 As String, _
+                            ByVal f2 As String, ByVal hasSecond As Boolean, ByVal addr As String) As String
+    On Error Resume Next
+    If t = xlExpression Then
+        fc.Modify t, , f1
+    ElseIf Not hasSecond Then
+        fc.Modify t, op, f1
+    Else
+        fc.Modify t, op, f1, f2
+    End If
+    If Err.Number <> 0 Then
+        ModifyRule = Err.Description
+    ElseIf fc.Formula1 <> f1 Then
+        ModifyRule = "the rule was stored as " & fc.Formula1
+    ElseIf hasSecond And fc.Formula2 <> f2 Then
+        ModifyRule = "the rule was stored as " & fc.Formula2
+    ElseIf fc.AppliesTo.Address(False, False) <> addr Then
+        ModifyRule = "the rule moved to " & fc.AppliesTo.Address(False, False)
+    End If
+End Function
+
+' The same rule, taken from the FormatConditions of its own range (rules taken
+' from ws.Cells.FormatConditions must not be modified). Rules are told apart by
+' their priority, which is unique on a sheet.
+Private Function OwnRule(ByVal fc As Object) As Object
+    Dim fcs As Object, k As Long, p As Long
+    On Error GoTo Failed
+    p = fc.Priority
+    Set fcs = fc.AppliesTo.FormatConditions
+    For k = 1 To fcs.Count
+        If fcs(k).Priority = p Then
+            Set OwnRule = fcs(k)
+            Exit Function
+        End If
+    Next
+Failed:
+End Function
+
+' English form of a rule formula: the converted one, the translated original,
+' or the original translated now.
+Private Function EnglishOf(ByVal wb As Workbook, ByVal st As Long, ByVal eng As String, ByVal localF As String) As String
+    Dim x As String
+    If st = DG_CONVERTED Then
+        EnglishOf = Mid$(eng, InStr(eng, vbLf) + 1)
+    ElseIf eng <> "" Then
+        EnglishOf = eng
+    ElseIf Left$(localF, 1) <> "=" Then
+        EnglishOf = localF                       ' a constant, e.g. a number
+    ElseIf Translate(wb, localF, True, x) Then
+        EnglishOf = x
+    Else
+        EnglishOf = localF
+    End If
+End Function
+
+' "" if the validation of the range now has exactly these (local) formulas.
+Private Function ValidationStoredAs(ByVal same As Range, ByVal f1 As String, ByVal f2 As String, _
+                                    ByVal hasSecond As Boolean) As String
+    Dim v As Validation, g1 As String, g2 As String
+    On Error Resume Next
+    Set v = same.Areas(1).Cells(1, 1).Validation
+    g1 = v.Formula1
+    If hasSecond Then g2 = v.Formula2
+    On Error GoTo 0
+    If g1 <> f1 Or (hasSecond And g2 <> f2) Then
+        ValidationStoredAs = "the rule was stored as " & g1 & IIf(hasSecond, " / " & g2, "")
+    End If
+End Function
+
+' When Modify does not work: delete the rule and add it again with the new
+' (English) formulas w1/w2, keeping its other settings. Restores the old rule
+' (o1/o2, English) if the new one is refused. Returns "" or the problem.
+Private Function RecreateValidation(ByVal same As Range, ByVal v As Validation, ByVal t As Long, _
+                                    ByVal alert As Long, ByVal op As Long, ByVal w1 As String, ByVal w2 As String, _
+                                    ByVal n1 As String, ByVal n2 As String, ByVal o1 As String, ByVal o2 As String, _
+                                    ByVal l1 As String, ByVal l2 As String) As String
+    Dim ignoreBlank As Boolean, dropDown As Boolean, showIn As Boolean, showErr As Boolean
+    Dim inTitle As String, inMsg As String, errTitle As String, errMsg As String, problem As String
+
+    On Error Resume Next
+    ignoreBlank = v.IgnoreBlank: dropDown = v.InCellDropdown
+    showIn = v.ShowInput: showErr = v.ShowError
+    inTitle = v.InputTitle: inMsg = v.InputMessage
+    errTitle = v.ErrorTitle: errMsg = v.ErrorMessage
+    Err.Clear
+    On Error GoTo 0
+
+    problem = AddValidation(same, t, alert, op, w1, w2)
+    If problem = "" Then problem = ValidationStoredAs(same, n1, n2, l2 <> "")
+    If problem <> "" Then
+        If AddValidation(same, t, alert, op, o1, o2) <> "" Then
+            problem = problem & " (the old rule could not be restored)"
+        ElseIf ValidationStoredAs(same, l1, l2, l2 <> "") <> "" Then
+            problem = problem & " (the old rule could not be restored)"
+        End If
+    End If
+    On Error Resume Next
+    With same.Validation
+        .IgnoreBlank = ignoreBlank: .InCellDropdown = dropDown
+        .ShowInput = showIn: .ShowError = showErr
+        .InputTitle = inTitle: .InputMessage = inMsg
+        .ErrorTitle = errTitle: .ErrorMessage = errMsg
+    End With
+    RecreateValidation = problem
+End Function
+
+Private Function AddValidation(ByVal same As Range, ByVal t As Long, ByVal alert As Long, ByVal op As Long, _
+                               ByVal f1 As String, ByVal f2 As String) As String
+    On Error Resume Next
+    same.Validation.Delete
+    Err.Clear
+    If f2 <> "" Then
+        same.Validation.Add Type:=t, AlertStyle:=alert, Operator:=op, Formula1:=f1, Formula2:=f2
+    ElseIf t = xlValidateList Or t = xlValidateCustom Then
+        same.Validation.Add Type:=t, AlertStyle:=alert, Formula1:=f1
+    Else
+        same.Validation.Add Type:=t, AlertStyle:=alert, Operator:=op, Formula1:=f1
+    End If
+    If Err.Number <> 0 Then AddValidation = Err.Description
+End Function
+
+' Converts a formula as conditional formatting and data validation return it:
+' in the local language and separators. Returns the status; eng receives the
+' English original, newLocal the converted formula in local form.
+Private Function ConvertLocal(ByVal wb As Workbook, ByVal localF As String, ByRef eng As String, _
+                              ByRef newLocal As String, ByRef note As String) As Long
+    Dim nEng As String, n As String
+
+    eng = "": newLocal = ""
+    ConvertLocal = DG_UNCHANGED
+    If Left$(localF, 1) <> "=" Then Exit Function
+    If Not FormulaMightNeedWork(localF, m_portableRun) Then Exit Function
+    If Not Translate(wb, localF, True, eng) Then
+        note = "the formula could not be read (needs a temporary sheet; is the workbook structure protected?)"
+        ConvertLocal = DG_DEFERRED
+        Exit Function
+    End If
+    ConvertLocal = DowngradeFormula(eng, nEng, n, True, m_portableRun)
+    If n <> "" Then note = IIf(note = "", "", note & "; ") & n
+    If ConvertLocal = DG_CONVERTED Then
+        If Not Translate(wb, nEng, False, newLocal) Then
+            note = "the converted formula could not be entered"
+            ConvertLocal = DG_FAILED
+        Else
+            eng = eng & vbLf & nEng                  ' keep both for the report
+        End If
+    End If
+End Function
+
+' Local <-> English formula text through a cell of a temporary hidden sheet
+' (a cell keeps the text of references as it is; a name would bind them to
+' the active sheet).
+Private Function Translate(ByVal wb As Workbook, ByVal f As String, ByVal toEnglish As Boolean, _
+                           ByRef result As String) As Boolean
+    Dim c As Range
+    On Error GoTo Failed
+    If m_translator Is Nothing Then Exit Function
+    Set c = m_translator.Range("A1")
+    If toEnglish Then
+        c.FormulaLocal = f
+        result = c.Formula
+    Else
+        c.Formula = f
+        result = c.FormulaLocal
+    End If
+    c.ClearContents
+    Translate = True
+Failed:
+End Function
+
+' Creates the hidden translator sheet (once per run).
+Private Sub CreateTranslator(ByVal wb As Workbook)
+    Dim before As Object
+    If Not m_translator Is Nothing Then Exit Sub
+    Set before = wb.ActiveSheet
+    On Error Resume Next
+    Set m_translator = wb.Worksheets.Add(After:=LastVisibleSheet(wb))
+    If Not m_translator Is Nothing Then
+        m_translator.Name = TRANSLATOR_NAME
+        before.Select True            ' select the previous sheet alone before hiding the new one
+        m_translator.Visible = xlSheetHidden
+    End If
+    before.Select True
+End Sub
+
+Private Sub DeleteTranslator()
+    Dim alerts As Boolean
+    If m_translator Is Nothing Then Exit Sub
+    alerts = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    m_translator.Visible = xlSheetVisible
+    m_translator.Delete
+    Application.DisplayAlerts = alerts
+    Set m_translator = Nothing
+End Sub
+
+' New sheets go after the last visible sheet: in Excel 2016, a sheet added
+' after a hidden last sheet cannot be renamed ("Out of memory").
+Private Function LastVisibleSheet(ByVal wb As Workbook) As Object
+    Dim k As Long
+    For k = wb.Sheets.Count To 1 Step -1
+        If wb.Sheets(k).Visible = xlSheetVisible Then
+            Set LastVisibleSheet = wb.Sheets(k)
+            Exit Function
+        End If
+    Next
+    Set LastVisibleSheet = wb.Sheets(wb.Sheets.Count)
+End Function
+
+
+Private Sub RecordOther(ByVal rows As Collection, ByRef stats As RunStats, ByVal sheetName As String, _
+                        ByVal location As String, ByVal st As Long, ByVal f As String, ByVal nf As String, _
+                        ByVal note As String, ByVal doWrite As Boolean)
+    Select Case st
+    Case DG_CONVERTED: stats.Converted = stats.Converted + 1
+    Case DG_DEFERRED: stats.Deferred = stats.Deferred + 1
+    Case DG_FAILED: stats.Failed = stats.Failed + 1
+    End Select
+    If st = DG_DEFERRED Then nf = ""
+    rows.Add Array(sheetName, location, StatusLabel(st, doWrite), f, nf, note)
+End Sub
+
+' The worse of two statuses (for rules with two formulas).
+Private Function CombinedStatus(ByVal a As Long, ByVal b As Long) As Long
+    If a = DG_FAILED Or b = DG_FAILED Then
+        CombinedStatus = DG_FAILED
+    ElseIf a = DG_DEFERRED Or b = DG_DEFERRED Then
+        CombinedStatus = DG_DEFERRED
+    ElseIf a = DG_CONVERTED Or b = DG_CONVERTED Then
+        CombinedStatus = DG_CONVERTED
+    Else
+        CombinedStatus = DG_UNCHANGED
+    End If
+End Function
+
+' English form of a rule formula for the report: the original part of eng (see
+' ConvertLocal), or the local text when it was not translated.
+Private Function OldPart(ByVal eng As String, ByVal localF As String) As String
+    If eng = "" Then
+        OldPart = localF
+    ElseIf InStr(eng, vbLf) > 0 Then
+        OldPart = Left$(eng, InStr(eng, vbLf) - 1)
+    Else
+        OldPart = eng
+    End If
+End Function
+
+Private Function NewOrOld(ByVal st As Long, ByVal eng As String, ByVal newLocal As String, ByVal localF As String) As String
+    If st = DG_CONVERTED Then
+        NewOrOld = Mid$(eng, InStr(eng, vbLf) + 1)
+    Else
+        NewOrOld = OldPart(eng, localF)
+    End If
+End Function
+
+Private Function JoinFormulas(ByVal e1 As String, ByVal e2 As String, ByVal l1 As String, ByVal l2 As String) As String
+    Dim a As String, b As String
+    a = OldPart(e1, l1)
+    b = OldPart(e2, l2)
+    JoinFormulas = a
+    If b <> "" Then JoinFormulas = a & "  and  " & b
+End Function
+
+Private Function ShortAddress(ByVal addr As String) As String
+    If Len(addr) > 60 Then addr = Left$(addr, 57) & "..."
+    ShortAddress = addr
+End Function
+
+Private Function NameScope(ByVal nm As Name) As String
+    If TypeOf nm.Parent Is Worksheet Then NameScope = nm.Parent.Name Else NameScope = "(workbook)"
+End Function
+
+Private Function IsSpecialName(ByVal nmName As String) As Boolean
+    Dim u As String
+    u = UCase$(nmName)
+    IsSpecialName = (InStr(u, "_XLFN.") > 0 Or InStr(u, "_XLNM.") > 0 Or u = UCase$(TRANSLATOR_NAME))
+End Function
+
 ' Cells shown in the system date format look different on every computer
 ' (13.11.2026, 11/13/2026, 2026-11-13); they get a fixed format instead.
 ' Only cells holding numbers (dates) are changed, not empty formatted cells.
@@ -333,8 +836,11 @@ Private Function AddReportSheet(ByVal wb As Workbook) As Worksheet
         nm = REPORT_SHEET & " " & k
         k = k + 1
     Loop
-    Set ws = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+    Set ws = wb.Worksheets.Add(After:=LastVisibleSheet(wb))
+    ws.Select True                ' only this sheet selected (grouped sheets refuse formatting)
+    On Error Resume Next          ' an unusual workbook may refuse the name; keep Excel's default then
     ws.Name = nm
+    On Error GoTo 0
     Set AddReportSheet = ws
 End Function
 

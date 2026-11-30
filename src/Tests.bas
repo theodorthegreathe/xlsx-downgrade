@@ -18,6 +18,7 @@ End Sub
 
 Public Function RunAllTests() As String
     m_pass = 0: m_fail = 0: m_log = ""
+    On Error GoTo Crashed                ' never stop with an error dialog (runs in a hidden Excel)
     TestLexer
     TestIfs
     TestConcat
@@ -31,6 +32,10 @@ Public Function RunAllTests() As String
     TestOther
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
+    Exit Function
+Crashed:
+    RunAllTests = m_pass & " passed, " & (m_fail + 1) & " failed" & m_log & vbCrLf & _
+                  "CRASH: " & Err.Description
 End Function
 
 ' ---------------------------------------------------------------------------
@@ -233,8 +238,14 @@ Private Sub TestPortable()
     ConvertedP "=""*AM:""&SUBSTITUTE(FIXED(D139,2,TRUE),""."",""."")&""*""", _
                "=""*AM:""&SUBSTITUTE(FIXED(D139,2,TRUE),MID(1/2,2,1),""."")&""*"""
     ConvertedP "=_xlfn.IFS(A1,TEXT(A1,""dddd""),TRUE,1)", "=IF(A1,TEXT(A1,""dddd""),1)"
-    UnchangedP "=SUBSTITUTE(FIXED(D1,2),""."",""."")"
+    DeferredP "=SUBSTITUTE(FIXED(D1,2),""."",""."")", "thousands separators"
+    DeferredP "=""AM:""&SUBSTITUTE(D1&"""","","",""."")", "decimal separator of each computer"
+    DeferredP "=SUBSTITUTE(TEXT(D1,""0,00""),"","",""."")", "number format"
+    ConvertedP "=_xlfn.IFS(A1,SUBSTITUTE(D1&"""","","","".""),TRUE,1)", _
+               "=IF(A1,SUBSTITUTE(D1&"""","","","".""),1)"
     UnchangedP "=SUBSTITUTE(A1,""."","","")"
+    UnchangedP "=SUBSTITUTE(A1&""x"",""."","","")"
+    Check "MightNeedWork SUBSTITUTE (portable)", FormulaMightNeedWork("=SUBSTITUTE(A1&"""","","",""."")", True)
     UnchangedP "=TEXT(A1,""0.00"")"
     UnchangedP "=TEXT(A1,B1)"
     UnchangedP "=TEXT(A1,""General"")"
