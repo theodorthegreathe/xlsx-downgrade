@@ -12,10 +12,17 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.4.0"
+Public Const XD_VERSION As String = "0.5.0"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
+
+' Locale-dependent cell number formats (as VBA's NumberFormat shows them) and
+' their fixed replacements
+Private Const SYSTEM_DATE_FORMATS As String = "m/d/yyyy|m/d/yyyy h:mm|[$-F800]dddd, mmmm dd, yyyy"
+Private Const FIXED_DATE_FORMATS As String = "yyyy-mm-dd|yyyy-mm-dd hh:mm|yyyy-mm-dd"
+
+Private m_portableRun As Boolean   ' also make the workbook independent of regional settings
 
 Private Type RunStats
     Converted As Long
@@ -40,14 +47,28 @@ Public Sub DowngradeActiveWorkbook()
         "Cancel" & vbTab & "= do nothing.", vbYesNoCancel + vbQuestion, APP_TITLE)
     If answer = vbCancel Then Exit Sub
 
+    Select Case MsgBox("Also make the workbook independent of the computer's regional settings?" & vbCrLf & vbCrLf & _
+        "- date formats in TEXT() formulas, e.g. TEXT(A1,""YYYY-MM-DD""), are rebuilt from " & _
+        "YEAR/MONTH/DAY, so they work in any language" & vbCrLf & _
+        "- SUBSTITUTE(FIXED(x,2,TRUE),""."",...) gets the decimal separator of each computer" & vbCrLf & _
+        "- cells shown in the system date format (which differs per computer) get the fixed " & _
+        "format yyyy-mm-dd" & vbCrLf & vbCrLf & _
+        "Recommended for files shared between countries.", vbYesNoCancel + vbQuestion, APP_TITLE)
+    Case vbCancel: Exit Sub
+    Case vbYes: m_portableRun = True
+    Case Else: m_portableRun = False
+    End Select
+
     summary = RunDowngrade(src, (answer = vbNo), True)
     If summary <> "" Then MsgBox summary, vbInformation, APP_TITLE
 End Sub
 
 ' Non-interactive variant for automation and tests. Converts (or dry-runs) the
 ' file at path, closes everything it opened and returns a one-line summary.
-Public Function DowngradeFile(ByVal path As String, Optional ByVal dryRun As Boolean = False) As String
+Public Function DowngradeFile(ByVal path As String, Optional ByVal dryRun As Boolean = False, _
+                              Optional ByVal portable As Boolean = False) As String
     Dim src As Workbook
+    m_portableRun = portable
     Set src = OpenWithoutEvents(path, True)
     If src Is Nothing Then
         DowngradeFile = "Could not open " & path
@@ -105,6 +126,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     Application.AutoCorrect.AutoFillFormulasInLists = False   ' no auto-fill in table columns
 
     ProcessWorkbook target, Not dryRun, rows, stats
+    If m_portableRun Then FixDateFormats target, Not dryRun, rows
 
 AfterWork:
     On Error GoTo 0
@@ -176,9 +198,9 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
         addr = c.Address(False, False)
     End If
     stats.Scanned = stats.Scanned + 1
-    If Not FormulaMightNeedWork(f) Then Exit Sub
+    If Not FormulaMightNeedWork(f, m_portableRun) Then Exit Sub
 
-    st = DowngradeFormula(f, nf, note, isArr)
+    st = DowngradeFormula(f, nf, note, isArr, m_portableRun)
     If st = DG_UNCHANGED Then Exit Sub
     Dim first As String, ph() As String, rep() As String, problem As String
     If st = DG_CONVERTED And isArr Then
@@ -244,6 +266,53 @@ Private Function WriteArrayFormula(ByVal area As Range, ByVal f As String) As St
 Failed:
     WriteArrayFormula = Err.Description
 End Function
+
+' Cells shown in the system date format look different on every computer
+' (13.11.2026, 11/13/2026, 2026-11-13); they get a fixed format instead.
+' Only cells holding numbers (dates) are changed, not empty formatted cells.
+Private Sub FixDateFormats(ByVal wb As Workbook, ByVal doWrite As Boolean, ByVal rows As Collection)
+    Dim ws As Worksheet, fromF() As String, toF() As String, k As Long
+    Dim cnt() As Long, firstAddr() As String, nums As Range, part As Range, c As Range, nf As String
+
+    fromF = Split(SYSTEM_DATE_FORMATS, "|")
+    toF = Split(FIXED_DATE_FORMATS, "|")
+    For Each ws In wb.Worksheets
+        ReDim cnt(0 To UBound(fromF))
+        ReDim firstAddr(0 To UBound(fromF))
+        Set nums = Nothing
+        Set part = Nothing
+        On Error Resume Next
+        Set nums = ws.UsedRange.SpecialCells(xlCellTypeConstants, xlNumbers)
+        Set part = ws.UsedRange.SpecialCells(xlCellTypeFormulas, xlNumbers)
+        On Error GoTo 0
+        If nums Is Nothing Then
+            Set nums = part
+        ElseIf Not part Is Nothing Then
+            Set nums = Union(nums, part)
+        End If
+        If Not nums Is Nothing Then
+            For Each c In nums.Cells
+                nf = c.NumberFormat
+                For k = 0 To UBound(fromF)
+                    If nf = fromF(k) Then
+                        cnt(k) = cnt(k) + 1
+                        If cnt(k) = 1 Then firstAddr(k) = c.Address(False, False)
+                        If doWrite Then c.NumberFormat = toF(k)
+                        Exit For
+                    End If
+                Next
+            Next
+        End If
+        For k = 0 To UBound(fromF)
+            If cnt(k) > 0 Then
+                rows.Add Array(ws.Name, firstAddr(k) & IIf(cnt(k) > 1, " and " & (cnt(k) - 1) & " more", ""), _
+                               IIf(doWrite, "Format changed", "Would change format"), _
+                               "format " & fromF(k), "format " & toF(k), _
+                               "system date format, shown differently on each computer")
+            End If
+        Next
+    Next
+End Sub
 
 Private Function StatusLabel(ByVal st As Long, ByVal doWrite As Boolean) As String
     Select Case st

@@ -40,8 +40,33 @@ exporting), then import the new `.bas` file.
    - **Yes - convert:** a copy `<name> (Excel 2016).xlsx` is created next to the original and
      converted. A **Downgrade report** sheet is added to the copy. The original is never changed.
    - **No - dry run:** nothing is changed; the report opens in a new workbook.
+4. A second question offers to make the workbook independent of regional settings
+   (see below).
 
 The report lists every affected cell: original formula, new formula, or why it was not converted.
+
+## Regional settings (optional)
+
+Some things in a workbook look different depending on the regional settings of the computer
+that opens it:
+
+- **Date formats in `TEXT()`** are stored as typed, in the letters of the author's language:
+  `TEXT(A1,"ÅÅÅÅMMDD")` (Swedish) gives `20261113` in Sweden, but `pátek1113` on a Czech computer.
+  They are rewritten as `YEAR(A1)&TEXT(MONTH(A1),"00")&TEXT(DAY(A1),"00")`, which works everywhere.
+  The author's language is recognized from the letters (English `YMD`, Czech/Slovak/Polish `RMD`,
+  Swedish/Norwegian/Danish `ÅMD`, German `JMT`, Dutch `JMD`, French `AMJ`, Spanish/Portuguese `AMD`,
+  Italian `AMG`); a format that means different things in different languages (`tt:mm`) is
+  reported instead. Month and weekday names (`MMMM`, `DDDD`) and 12-hour times are left as they are.
+- **Decimal separators:** `SUBSTITUTE(FIXED(x,2,TRUE),".",".")` was meant to produce a decimal
+  point, but only replaces the separator of the author's computer. It becomes
+  `SUBSTITUTE(FIXED(x,2,TRUE),MID(1/2,2,1),".")`: `MID(1/2,2,1)` is the separator of whichever
+  computer calculates it.
+- **Cells in the system date format** (Excel's default for dates, shown as `13.11.2026`,
+  `11/13/2026` or `2026-11-13` depending on the computer) get the fixed format `yyyy-mm-dd`.
+  Custom formats such as `dd.mm.yyyy` are already the same everywhere and are not changed.
+
+Not handled yet: number formats inside `TEXT()` such as `"0,00"` (whether `,` is a decimal or a
+thousands separator depends on the author's language, which the file does not record).
 
 ## What is converted
 
@@ -95,6 +120,9 @@ not included automatically (unlike the original `CONCAT(A1:A10)`).
    reported with an explanation.
    - Possible extensions: `LET` (replace each name by its value); `XLOOKUP` over defined
      names (their size would have to be read from the workbook).
+   - *Regional settings* (0.5, optional): date formats in `TEXT()`, the decimal separator in
+     `SUBSTITUTE(FIXED())`, cells in the system date format. Next: number formats in `TEXT()`
+     with an explicit choice of the author's language.
 3. **Coverage beyond cells**: formulas in defined names, conditional formatting and data
    validation; removing the hidden `_xlfn.*` names Excel 2016 leaves behind.
 4. **Add-in packaging** *(low priority)*: an `.xlam` with its own ribbon button, as an

@@ -19,6 +19,11 @@ Attribute VB_Name = "FormulaRewriter"
 '   XMATCH(x,la)                ->  MATCH(x,la,0)
 '   SINGLE(x)  (shown as @x)    ->  x, where Excel 2016 intersects implicitly anyway
 '
+' Optional "portable" rules (independent of the regional settings of the computer):
+'   TEXT(d,"YYYY-MM-DD")        ->  YEAR(d)&"-"&TEXT(MONTH(d),"00")&"-"&TEXT(DAY(d),"00")
+'                                   (date codes of several languages are recognized)
+'   SUBSTITUTE(FIXED(x,2,TRUE),".",y)  ->  SUBSTITUTE(FIXED(x,2,TRUE),MID(1/2,2,1),y)
+'
 ' Also: PlanArrayEntry splits array formulas longer than 255 characters into
 ' a short first formula plus replacements (see Downgrade.WriteArrayFormula).
 '
@@ -72,13 +77,17 @@ Private m_ph() As String
 Private m_rep() As String
 Private m_isArray As Boolean     ' the formula is an array formula (Ctrl+Shift+Enter)
 Private m_callDepth As Long      ' number of function calls enclosing the call being rewritten
+Private m_portable As Boolean    ' also apply the regional-settings rules
+Private m_warnings As Collection ' problems that do not block other conversions in the cell
+
 
 ' Converts one formula (including the leading "=").
 ' Returns DG_UNCHANGED, DG_CONVERTED or DG_DEFERRED; newFormula receives the
 ' result (the original when not converted) and note the reason for deferral.
 Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As String, _
                                  ByRef note As String, _
-                                 Optional ByVal isArrayFormula As Boolean = False) As Long
+                                 Optional ByVal isArrayFormula As Boolean = False, _
+                                 Optional ByVal portable As Boolean = False) As Long
     Dim toks() As FToken, cnt As Long, body As String, result As String
 
     newFormula = formula
@@ -87,7 +96,9 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
     If Left$(formula, 1) <> "=" Then Exit Function
     body = Mid$(formula, 2)
     Set m_reasons = New Collection
+    Set m_warnings = New Collection
     m_isArray = isArrayFormula
+    m_portable = portable
     m_callDepth = 0
 
     On Error GoTo ParseFailed
@@ -96,12 +107,21 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
     ReportUnsupported result
     On Error GoTo 0
 
+    ' warnings only block the cell when nothing else changes in it
+    Dim v As Variant
+    For Each v In m_warnings
+        If result = body Then AddReason v
+    Next
     If m_reasons.Count > 0 Then
         note = JoinReasons()
         DowngradeFormula = DG_DEFERRED
         Exit Function
     End If
     If result = body Then Exit Function
+    For Each v In m_warnings
+        If note <> "" Then note = note & "; "
+        note = note & "left as is: " & v
+    Next
 
     If Len(result) + 1 > MAX_FORMULA_LEN Then
         note = "converted formula would be too long (" & (Len(result) + 1) & _
@@ -125,9 +145,14 @@ ParseFailed:
 End Function
 
 ' Cheap pre-check, so that ordinary formulas are not parsed at all.
-Public Function FormulaMightNeedWork(ByVal formula As String) As Boolean
+Public Function FormulaMightNeedWork(ByVal formula As String, _
+                                     Optional ByVal portable As Boolean = False) As Boolean
     Dim u As String, i As Long
     u = UCase$(formula)
+    If portable And (InStr(u, "TEXT(") > 0 Or InStr(u, "FIXED(") > 0) Then
+        FormulaMightNeedWork = True
+        Exit Function
+    End If
     If InStr(u, "_XLFN.") > 0 Or InStr(u, "_XLWS.") > 0 Then
         FormulaMightNeedWork = True
         Exit Function
@@ -233,6 +258,10 @@ Private Function ApplyRule(ByVal name As String, args() As String, ByVal n As Lo
     Case "XLOOKUP":  ApplyRule = RuleXLookup(name, args, n)
     Case "XMATCH":   ApplyRule = RuleXMatch(name, args, n)
     Case "SINGLE":   ApplyRule = RuleSingle(name, args, n)
+    Case "TEXT"
+        If m_portable Then ApplyRule = RuleText(name, args, n) Else ApplyRule = RebuildCall(name, args, n)
+    Case "SUBSTITUTE"
+        If m_portable Then ApplyRule = RuleSubstitute(name, args, n) Else ApplyRule = RebuildCall(name, args, n)
     Case Else:       ApplyRule = RebuildCall(name, args, n)
     End Select
 End Function
@@ -680,6 +709,259 @@ Private Function RuleSingle(ByVal name As String, args() As String, ByVal n As L
         Exit Function
     End If
     RuleSingle = x
+End Function
+
+' ---------------------------------------------------------------------------
+' Portable rules: results independent of the computer's regional settings
+
+' SUBSTITUTE(FIXED(x,n,TRUE),"." or ",",new). FIXED without thousands separators
+' only contains digits, a sign and the decimal separator, so the "." or ","
+' can only mean the decimal separator, which is the local one. MID(1/2,2,1) is
+' the local decimal separator on every computer.
+Private Function RuleSubstitute(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim fa() As String, fn As Long, old As String, nc As String
+
+    If n >= 3 Then
+        old = TrimWs(args(2))
+        If old = """.""" Or old = """,""" Then
+            fn = CallArgs(args(1), "FIXED", fa)
+            If fn = 3 Then
+                nc = UCase$(TrimWs(fa(3)))
+                If nc = "TRUE" Or (IsPlainNumber(nc) And Val(nc) <> 0) Then args(2) = "MID(1/2,2,1)"
+            End If
+        End If
+    End If
+    RuleSubstitute = RebuildCall(name, args, n)
+End Function
+
+' TEXT(value,"<date/time format>") -> YEAR(value)&"-"&TEXT(MONTH(value),"00")...
+' The letters of a date format depend on the language of the regional settings
+' (YYYY, AAAA, JJJJ, RRRR, ...); the language is guessed from them. "0" is the
+' same in all languages, so TEXT(n,"00") is safe.
+Private Function RuleText(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim tt() As FToken, cnt As Long, fmt As String, canon As String, problem As String
+    Dim v As String, parts() As String, k As Long, out As String, piece As String, lit As String
+    Dim pieces As Long, onlyNumbers As Boolean
+
+    RuleText = RebuildCall(name, args, n)
+    If n <> 2 Then Exit Function
+    fmt = TrimWs(args(2))
+    cnt = Tokenize(fmt, tt)
+    If cnt <> 1 Or tt(1).Kind <> TK_STRING Then Exit Function   ' format from a cell: unknown
+    fmt = Replace(Mid$(fmt, 2, Len(fmt) - 2), """""", """")
+
+    canon = DateFormatMeaning(fmt, problem)
+    If problem <> "" Then
+        AddWarning "TEXT format """ & fmt & """: " & problem
+        Exit Function
+    End If
+    If canon = "" Then Exit Function                            ' not a date format
+
+    v = TrimWs(args(1))
+    cnt = Tokenize(v, tt)
+    For k = 1 To cnt
+        If tt(k).Kind = TK_FUNC Then
+            If InStr(RANDOM_FUNCS, "|" & BaseName(tt(k).Text) & "|") > 0 Then
+                AddWarning "TEXT format """ & fmt & """: the value uses " & BaseName(tt(k).Text) & _
+                           ", which would differ between the date parts"
+                Exit Function
+            End If
+        End If
+    Next
+    ' v is only used as a function argument, so it needs no parentheses
+    parts = Split(canon, "|")
+    onlyNumbers = True
+    For k = 0 To UBound(parts)
+        If Left$(parts(k), 2) = "L:" Then
+            lit = lit & Mid$(parts(k), 3)
+        Else
+            If lit <> "" Then
+                out = out & IIf(pieces > 0, "&", "") & """" & Replace(lit, """", """""") & """"
+                pieces = pieces + 1
+                onlyNumbers = False
+                lit = ""
+            End If
+            Select Case parts(k)
+            Case "Y4": piece = "YEAR(" & v & ")"
+            Case "Y2": piece = "TEXT(MOD(YEAR(" & v & "),100),""00"")"
+            Case "M1": piece = "MONTH(" & v & ")"
+            Case "M2": piece = "TEXT(MONTH(" & v & "),""00"")"
+            Case "D1": piece = "DAY(" & v & ")"
+            Case "D2": piece = "TEXT(DAY(" & v & "),""00"")"
+            Case "H1": piece = "HOUR(" & v & ")"
+            Case "H2": piece = "TEXT(HOUR(" & v & "),""00"")"
+            Case "N1": piece = "MINUTE(" & v & ")"
+            Case "N2": piece = "TEXT(MINUTE(" & v & "),""00"")"
+            Case "S1": piece = "SECOND(" & v & ")"
+            Case "S2": piece = "TEXT(SECOND(" & v & "),""00"")"
+            End Select
+            If Left$(piece, 5) = "TEXT(" Then onlyNumbers = False
+            out = out & IIf(pieces > 0, "&", "") & piece
+            pieces = pieces + 1
+        End If
+    Next
+    If lit <> "" Then
+        out = out & IIf(pieces > 0, "&", "") & """" & Replace(lit, """", """""") & """"
+        pieces = pieces + 1
+        onlyNumbers = False
+    End If
+    If onlyNumbers And pieces = 1 Then out = out & "&"""""    ' TEXT always returns text
+    RuleText = out
+End Function
+
+' Meaning of a date/time format as "|"-separated parts: Y4 Y2 M1 M2 D1 D2 H1 H2
+' N1 N2 (minutes) S1 S2, or L:<literal text>. Returns "" for formats that are
+' not (supported) date formats; problem is set when the format is a date format
+' that cannot be converted.
+Private Function DateFormatMeaning(ByVal fmt As String, ByRef problem As String) As String
+    Dim runs As New Collection, i As Long, ch As String, j As Long, hasCode As Boolean
+    Dim locs() As String, k As Long, meaning As String, found As String, foundLocs As String
+    Dim namesSeen As Boolean
+
+    ' split into code runs ("C:<letter><count>") and literals ("L:<text>")
+    i = 1
+    Do While i <= Len(fmt)
+        ch = Mid$(fmt, i, 1)
+        If ch = """" Then
+            j = InStr(i + 1, fmt, """")
+            If j = 0 Then Exit Function
+            runs.Add "L:" & Mid$(fmt, i + 1, j - i - 1)
+            i = j + 1
+        ElseIf ch = "\" Then
+            runs.Add "L:" & Mid$(fmt, i + 1, 1)
+            i = i + 2
+        ElseIf UCase$(Mid$(fmt, i, 5)) = "AM/PM" Or UCase$(Mid$(fmt, i, 3)) = "A/P" Then
+            Exit Function                                   ' 12-hour clock: not converted
+        ElseIf InStr("0#?@%;[_*", ch) > 0 Then
+            Exit Function                                   ' number, text or bracketed format
+        ElseIf UCase$(ch) <> LCase$(ch) Then
+            j = i
+            Do While j <= Len(fmt)
+                If LCase$(Mid$(fmt, j, 1)) <> LCase$(ch) Then Exit Do
+                j = j + 1
+            Loop
+            runs.Add "C:" & LCase$(ch) & (j - i)
+            hasCode = True
+            i = j
+        Else
+            runs.Add "L:" & ch
+            i = i + 1
+        End If
+    Loop
+    If Not hasCode Then Exit Function
+
+    locs = Split(DateCodes(), "|")
+    For k = 0 To UBound(locs)
+        meaning = ReadDateFormat(runs, Mid$(locs(k), InStr(locs(k), ":") + 1), namesSeen)
+        If meaning <> "" Then
+            If found = "" Then
+                found = meaning
+                foundLocs = Left$(locs(k), InStr(locs(k), ":") - 1)
+            ElseIf meaning <> found Then
+                problem = "means different dates in different languages (e.g. " & foundLocs & " and " & _
+                          Left$(locs(k), InStr(locs(k), ":") - 1) & "); convert it by hand"
+                Exit Function
+            End If
+        End If
+    Next
+    If found = "" Then Exit Function
+    If namesSeen Then
+        problem = "month or weekday names are shown in the language of each computer"
+        Exit Function
+    End If
+    DateFormatMeaning = found
+End Function
+
+' Reads code runs with one language's letters; "" if a letter is not a code there.
+Private Function ReadDateFormat(ByVal runs As Collection, ByVal codes As String, ByRef namesSeen As Boolean) As String
+    Dim roles() As String, cnts() As Long, n As Long, k As Long, r As Variant, letter As String
+    Dim p As Long, out As String, part As String, prevCode As Long, nextCode As Long
+
+    ReDim roles(0 To runs.Count)       ' roles(0) = "": "no code" (VBA's And does not short-circuit)
+    ReDim cnts(0 To runs.Count)
+    For Each r In runs
+        n = n + 1
+        If Left$(r, 2) = "C:" Then
+            letter = Mid$(r, 3, 1)
+            cnts(n) = CLng(Mid$(r, 4))
+            p = InStr("," & codes, "," & letter & "=")
+            If p = 0 Then Exit Function
+            roles(n) = Mid$(codes, p + 2, 1)
+        End If
+    Next
+
+    n = 0
+    For Each r In runs
+        n = n + 1
+        If roles(n) = "" Then
+            part = r
+        Else
+            Select Case roles(n)
+            Case "Y"
+                part = IIf(cnts(n) <= 2, "Y2", "Y4")
+            Case "M"
+                ' m right after hours or right before seconds means minutes
+                prevCode = 0: nextCode = 0
+                For k = n - 1 To 1 Step -1
+                    If roles(k) <> "" Then prevCode = k: Exit For
+                Next
+                For k = n + 1 To runs.Count
+                    If roles(k) <> "" Then nextCode = k: Exit For
+                Next
+                If cnts(n) <= 2 And ((prevCode > 0 And roles(prevCode) = "H") Or _
+                                     (nextCode > 0 And roles(nextCode) = "S")) Then
+                    part = "N" & cnts(n)
+                ElseIf cnts(n) <= 2 Then
+                    part = "M" & cnts(n)
+                Else
+                    part = "MN": namesSeen = True
+                End If
+            Case "D"
+                If cnts(n) <= 2 Then part = "D" & cnts(n) Else part = "DN": namesSeen = True
+            Case "H", "S"
+                part = roles(n) & IIf(cnts(n) >= 2, 2, 1)
+            End Select
+        End If
+        If out <> "" Then out = out & "|"
+        out = out & part
+    Next
+    ReadDateFormat = out
+End Function
+
+' Date/time letter codes by language of the regional settings:
+' letter=role (Y year, M month or minute, D day, H hour, S second).
+Private Function DateCodes() As String
+    DateCodes = "English:y=Y,m=M,d=D,h=H,s=S|Czech/Slovak/Polish:r=Y,m=M,d=D,h=H,s=S|" & _
+        "Swedish/Norwegian/Danish:" & ChrW(229) & "=Y,m=M,d=D,t=H,h=H,s=S|German:j=Y,m=M,t=D,h=H,s=S|" & _
+        "Dutch:j=Y,m=M,d=D,u=H,s=S|French:a=Y,m=M,j=D,h=H,s=S|Spanish/Portuguese:a=Y,m=M,d=D,h=H,s=S|" & _
+        "Italian:a=Y,m=M,g=D,h=H,s=S"
+End Function
+
+' If expr is exactly one call of fname, returns its argument count and the
+' arguments in fa(); otherwise -1.
+Private Function CallArgs(ByVal expr As String, ByVal fname As String, ByRef fa() As String) As Long
+    Dim tt() As FToken, cnt As Long, j As Long, depth As Long, argStart As Long, n As Long
+
+    CallArgs = -1
+    expr = TrimWs(expr)
+    cnt = Tokenize(expr, tt)
+    If cnt < 3 Then Exit Function
+    If tt(1).Kind <> TK_FUNC Or BaseName(tt(1).Text) <> fname Then Exit Function
+    If MatchingClose(tt, 2, cnt) <> cnt Then Exit Function
+    argStart = 3
+    For j = 3 To cnt
+        If j = cnt Or (tt(j).Kind = TK_SEP And depth = 0) Then
+            n = n + 1
+            ReDim Preserve fa(1 To n)
+            fa(n) = JoinTokens(tt, argStart, j - 1)
+            argStart = j + 1
+        ElseIf tt(j).Kind = TK_OPEN Then
+            depth = depth + 1
+        ElseIf tt(j).Kind = TK_CLOSE Then
+            depth = depth - 1
+        End If
+    Next
+    CallArgs = n
 End Function
 
 ' Checks match_mode (args(mmIdx)) and search_mode (args(mmIdx + 1)) of XLOOKUP/XMATCH.
@@ -1152,6 +1434,14 @@ Private Sub AddReason(ByVal msg As String)
         If v = msg Then Exit Sub
     Next
     m_reasons.Add msg
+End Sub
+
+Private Sub AddWarning(ByVal msg As String)
+    Dim v As Variant
+    For Each v In m_warnings
+        If v = msg Then Exit Sub
+    Next
+    m_warnings.Add msg
 End Sub
 
 Private Function JoinReasons() As String

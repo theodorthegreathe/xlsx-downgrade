@@ -27,6 +27,7 @@ Public Function RunAllTests() As String
     TestArrayEntry
     TestLookup
     TestSingle
+    TestPortable
     TestOther
     RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
     Debug.Print RunAllTests
@@ -212,6 +213,58 @@ Private Sub TestSingle()
     Dim nf As String, note As String, st As Long
     st = DowngradeFormula("=_xlfn.SINGLE(A1:A9)", nf, note, True)
     Check "SINGLE in array formula is deferred", (st = DG_DEFERRED), "status " & st & ", got: " & nf
+End Sub
+
+Private Sub TestPortable()
+    Dim aa As String
+    aa = String(4, ChrW(197))     ' Swedish year code, AAAA with a ring
+    ConvertedP "=TEXT(F127,""" & aa & "MMDD"")", "=YEAR(F127)&TEXT(MONTH(F127),""00"")&TEXT(DAY(F127),""00"")"
+    ConvertedP "=""x""&TEXT(A1,""YYYY-MM-DD"")", _
+               "=""x""&(YEAR(A1)&""-""&TEXT(MONTH(A1),""00"")&""-""&TEXT(DAY(A1),""00""))"
+    ConvertedP "=TEXT(A1,""dd.mm.rrrr"")", "=TEXT(DAY(A1),""00"")&"".""&TEXT(MONTH(A1),""00"")&"".""&YEAR(A1)"
+    ConvertedP "=TEXT(A1,""JJJJ-MM-TT"")", "=YEAR(A1)&""-""&TEXT(MONTH(A1),""00"")&""-""&TEXT(DAY(A1),""00"")"
+    ConvertedP "=TEXT(A1,""jj/mm/aaaa"")", "=TEXT(DAY(A1),""00"")&""/""&TEXT(MONTH(A1),""00"")&""/""&YEAR(A1)"
+    ConvertedP "=TEXT(A1+B1,""yy"")", "=TEXT(MOD(YEAR(A1+B1),100),""00"")"
+    ConvertedP "=TEXT(A1,""yyyy"")", "=YEAR(A1)&"""""
+    ConvertedP "=TEXT(A1,""hh:mm:ss"")", _
+               "=TEXT(HOUR(A1),""00"")&"":""&TEXT(MINUTE(A1),""00"")&"":""&TEXT(SECOND(A1),""00"")"
+    ConvertedP "=TEXT(A1,""d. m. yyyy"")", "=DAY(A1)&"". ""&MONTH(A1)&"". ""&YEAR(A1)"
+    ConvertedP "=TEXT(A1,""""""Q:""""yyyy"")", "=""Q:""&YEAR(A1)"
+    ConvertedP "=""*AM:""&SUBSTITUTE(FIXED(D139,2,TRUE),""."",""."")&""*""", _
+               "=""*AM:""&SUBSTITUTE(FIXED(D139,2,TRUE),MID(1/2,2,1),""."")&""*"""
+    ConvertedP "=_xlfn.IFS(A1,TEXT(A1,""dddd""),TRUE,1)", "=IF(A1,TEXT(A1,""dddd""),1)"
+    UnchangedP "=SUBSTITUTE(FIXED(D1,2),""."",""."")"
+    UnchangedP "=SUBSTITUTE(A1,""."","","")"
+    UnchangedP "=TEXT(A1,""0.00"")"
+    UnchangedP "=TEXT(A1,B1)"
+    UnchangedP "=TEXT(A1,""General"")"
+    UnchangedP "=TEXT(A1,""h:mm AM/PM"")"
+    DeferredP "=TEXT(A1,""dddd"")", "names are shown in the language"
+    DeferredP "=TEXT(A1,""tt:mm"")", "different dates in different languages"
+    DeferredP "=TEXT(RAND(),""yyyy"")", "RAND"
+    Unchanged "=TEXT(A1,""YYYY-MM-DD"")"                 ' option off
+    Unchanged "=SUBSTITUTE(FIXED(D1,2,TRUE),""."",""."")"
+    Check "MightNeedWork TEXT (portable)", FormulaMightNeedWork("=TEXT(A1,""yyyy"")", True)
+    Check "MightNeedWork TEXT (not portable)", Not FormulaMightNeedWork("=TEXT(A1,""yyyy"")")
+End Sub
+
+Private Sub ConvertedP(ByVal f As String, ByVal expected As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note, False, True)
+    Check f, (st = DG_CONVERTED And nf = expected), "status " & st & ", got: " & nf & "  " & note
+End Sub
+
+Private Sub DeferredP(ByVal f As String, ByVal noteFragment As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note, False, True)
+    Check f, (st = DG_DEFERRED And nf = f And InStr(note, noteFragment) > 0), _
+          "status " & st & ", got: " & nf & "  note: " & note
+End Sub
+
+Private Sub UnchangedP(ByVal f As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note, False, True)
+    Check f, (st = DG_UNCHANGED And nf = f), "status " & st & ", got: " & nf & "  " & note
 End Sub
 
 Private Sub TestOther()
