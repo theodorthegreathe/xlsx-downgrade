@@ -12,7 +12,7 @@ Attribute VB_Name = "Downgrade"
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.2.0"
+Public Const XD_VERSION As String = "0.2.1"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
 Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
@@ -30,11 +30,6 @@ Public Sub DowngradeActiveWorkbook()
     Set src = ActiveWorkbook
     If src Is Nothing Then
         MsgBox "Open the workbook you want to convert first.", vbExclamation, APP_TITLE
-        Exit Sub
-    End If
-    If src Is ThisWorkbook Then
-        MsgBox "Switch to the workbook you want to convert (not the converter itself), " & _
-               "then run the macro again with Alt+F8.", vbExclamation, APP_TITLE
         Exit Sub
     End If
 
