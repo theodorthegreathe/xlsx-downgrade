@@ -1,0 +1,151 @@
+Attribute VB_Name = "Tests"
+'
+' xlsx-downgrade - https://github.com/theodorthegreathe/xlsx-downgrade
+' MIT License
+'
+' Unit tests for the formula rewriter. Run RunAllTestsAndShow (Alt+F8), or
+' build\build.ps1 -Test from the command line.
+'
+Option Explicit
+
+Private m_pass As Long
+Private m_fail As Long
+Private m_log As String
+
+Public Sub RunAllTestsAndShow()
+    MsgBox RunAllTests(), vbInformation, "xlsx-downgrade tests"
+End Sub
+
+Public Function RunAllTests() As String
+    m_pass = 0: m_fail = 0: m_log = ""
+    TestLexer
+    TestIfs
+    TestConcat
+    TestOther
+    RunAllTests = m_pass & " passed, " & m_fail & " failed" & m_log
+    Debug.Print RunAllTests
+End Function
+
+' ---------------------------------------------------------------------------
+
+Private Sub TestLexer()
+    RoundTrip "SUM(A1:B2,'My, sheet'!C3,""a,b"")"
+    RoundTrip "Table1[[#This Row],[My, col]]+1"
+    RoundTrip "IF(A1<>"""",1E+3,-.5%)"
+    RoundTrip "SUM(A1:INDEX(B:B,3))"
+    RoundTrip "'C:\path\[Book 1.xlsx]Sheet 1'!$A$1*{1,2;3,""x""}"
+    RoundTrip "SUM(1:3) + #N/A"
+    RoundTrip "'It''s'!A1&""say """"hi"""""""
+    Kinds "'My, sheet'!A1:B2", "REF"
+    Kinds "A1:INDEX(B:B,3)", "REF OP FUNC OPEN REF SEP NUMBER CLOSE"
+    Kinds "_xlfn.IFS(TRUE,1)", "FUNC OPEN BOOL SEP NUMBER CLOSE"
+    Kinds "SUM(1:3)", "FUNC OPEN REF CLOSE"
+    Kinds "A1 >= -2.5E-3", "REF SPACE OP SPACE OP NUMBER"
+    Kinds "Table1[[#This Row],[a, b]]", "REF"
+    Kinds "#DIV/0!", "ERROR"
+End Sub
+
+Private Sub TestIfs()
+    Converted "=IFS(A1>1,""a"",A1>0,""b"")", "=IF(A1>1,""a"",IF(A1>0,""b"",NA()))"
+    Converted "=_xlfn.IFS(A1>1,""a"",TRUE,""b"")", "=IF(A1>1,""a"",""b"")"
+    Converted "=ifs(A1>1,""a"",true,""b"")", "=IF(A1>1,""a"",""b"")"
+    Converted "=IFS(TRUE,5)", "=5"
+    Converted "=1+IFS(TRUE,B1&C1)", "=1+(B1&C1)"
+    Converted "=1+_xlfn.IFS(A1,B1&C1,TRUE,0)", "=1+IF(A1,B1&C1,0)"
+    Converted "=IFS(A1=""x,y"",""a,b"",TRUE,"""")", "=IF(A1=""x,y"",""a,b"","""")"
+    Converted "=IFS('My, sheet'!A1>0,1,TRUE,2)", "=IF('My, sheet'!A1>0,1,2)"
+    Converted "=IFS(A1,IFS(B1,1,TRUE,2),TRUE,3)", "=IF(A1,IF(B1,1,2),3)"
+    Converted "=IFS(A1>1, ""a"", TRUE, ""b"")", "=IF(A1>1, ""a"",""b"")"
+    Converted "=SUM(_xlfn.IFS(A1:A3>1,1,TRUE,0))", "=SUM(IF(A1:A3>1,1,0))"
+    Converted "=IFS(Table1[@Qty]>0,""yes"",TRUE,""no"")", "=IF(Table1[@Qty]>0,""yes"",""no"")"
+    Deferred "=IFS(A1,1,B1)", "IFS: needs"
+End Sub
+
+Private Sub TestConcat()
+    Converted "=CONCAT(A1,""-"",B1)", "=A1&""-""&B1"
+    Converted "=_xlfn.CONCAT(A1:B2)", "=A1&B1&A2&B2"
+    Converted "=CONCAT('Data 1'!$A$1:$A$3)", "='Data 1'!$A$1&'Data 1'!$A$2&'Data 1'!$A$3"
+    Converted "=CONCAT(A1)", "=A1&"""""
+    Converted "=CONCAT(""x"")", "=""x"""
+    Converted "=CONCAT(A1=B1,""x"")", "=(A1=B1)&""x"""
+    Converted "=LEN(CONCAT(A1,B1))", "=LEN(A1&B1)"
+    Converted "=CONCAT(A1,B1)+1", "=(A1&B1)+1"
+    Converted "=CONCAT(SUM(A1:A3),""x"")", "=SUM(A1:A3)&""x"""
+    Converted "=CONCAT(A1,,B1)", "=A1&B1"
+    Converted "=CONCAT(IFS(A1>0,""p"",TRUE,""n""),B1)", "=IF(A1>0,""p"",""n"")&B1"
+    Converted "=CONCAT(A1:A1)", "=A1&"""""
+    Deferred "=CONCAT(A:A)", "whole column"
+    Deferred "=CONCAT(IF(A1:A3>0,B1:B3,""""))", "several values"
+    Deferred "=CONCAT(Table1[Col])", "table reference"
+    Deferred "=CONCAT(myName)", "defined name"
+    Deferred "=CONCAT(A1:Z100)", "cells (limit"
+    Deferred "=CONCAT(Sheet1:Sheet3!A1)", "3-D"
+End Sub
+
+Private Sub TestOther()
+    Unchanged "=SUM(A1:A3)"
+    Unchanged "=CONCATENATE(A1,""IFS("")"
+    Unchanged "=A1&""CONCAT(x)"""
+    Deferred "=_xlfn.XLOOKUP(A1,B:B,C:C)", "XLOOKUP"
+    Deferred "=IFS(A1,_xlfn.XLOOKUP(A1,B:B,C:C),TRUE,1)", "XLOOKUP"
+    Deferred "=_xlfn.SOMEFUTUREFUNC(1)", "SOMEFUTUREFUNC"
+    Deferred "=SUM(A1", "could not parse"
+    Check "MightNeedWork _xlfn", FormulaMightNeedWork("=_xlfn.IFS(A1,1)")
+    Check "MightNeedWork lower case", FormulaMightNeedWork("=ifs(A1,1)")
+    Check "MightNeedWork plain", Not FormulaMightNeedWork("=SUM(A1)")
+End Sub
+
+' ---------------------------------------------------------------------------
+
+Private Sub RoundTrip(ByVal body As String)
+    Dim toks() As FToken, cnt As Long, s As String
+    On Error GoTo Bad
+    cnt = Tokenize(body, toks)
+    s = JoinTokens(toks, 1, cnt)
+    Check "round trip: " & body, (s = body), "got: " & s
+    Exit Sub
+Bad:
+    Check "round trip: " & body, False, "error: " & Err.Description
+End Sub
+
+Private Sub Kinds(ByVal body As String, ByVal expected As String)
+    Dim toks() As FToken, cnt As Long, i As Long, s As String
+    On Error GoTo Bad
+    cnt = Tokenize(body, toks)
+    For i = 1 To cnt
+        If i > 1 Then s = s & " "
+        s = s & KindName(toks(i).Kind)
+    Next
+    Check "kinds: " & body, (s = expected), "got: " & s
+    Exit Sub
+Bad:
+    Check "kinds: " & body, False, "error: " & Err.Description
+End Sub
+
+Private Sub Converted(ByVal f As String, ByVal expected As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note)
+    Check f, (st = DG_CONVERTED And nf = expected), "status " & st & ", got: " & nf & "  " & note
+End Sub
+
+Private Sub Deferred(ByVal f As String, ByVal noteFragment As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note)
+    Check f, (st = DG_DEFERRED And nf = f And InStr(note, noteFragment) > 0), _
+          "status " & st & ", got: " & nf & "  note: " & note
+End Sub
+
+Private Sub Unchanged(ByVal f As String)
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula(f, nf, note)
+    Check f, (st = DG_UNCHANGED And nf = f), "status " & st & ", got: " & nf & "  " & note
+End Sub
+
+Private Sub Check(ByVal name As String, ByVal ok As Boolean, Optional ByVal detail As String = "")
+    If ok Then
+        m_pass = m_pass + 1
+    Else
+        m_fail = m_fail + 1
+        m_log = m_log & vbCrLf & "FAIL " & name & vbCrLf & "     " & detail
+    End If
+End Sub
