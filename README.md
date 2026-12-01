@@ -33,7 +33,8 @@ macro in the newer Excel, before you pass the file on, or in the older Excel, wh
 already does not work properly. The original `Budget.xlsx` stays as it was.
 
 1. Download `xlsx-downgrade.bas` from the [Releases](../../releases) page.
-2. Open `Budget.xlsx` in Excel.
+2. Open `Budget.xlsx` in Excel. If you have edited it, save it first: the macro copies the
+   file as it was last saved.
 3. Press **Alt+F11** to open the VBA editor. In the *Project* pane on the left, click
    **VBAProject (Budget.xlsx)**, then choose **File → Import File...** and pick
    `xlsx-downgrade.bas`. A module named **XlsxDowngrade** appears. Close the VBA editor.
@@ -44,21 +45,16 @@ already does not work properly. The original `Budget.xlsx` stays as it was.
    [Optional: the same result in every country](#optional-the-same-result-in-every-country).
 7. Close `Budget.xlsx` without saving. The macro was only needed for this one run.
 
-The macro saves the copy as `Budget (Excel 2016).xlsx` in the same folder and adds a sheet
-named **Downgrade report** to it.
+The macro copies `Budget.xlsx`, as it was last saved, to `Budget (Excel 2016).xlsx` in the
+same folder. It converts the copy and adds a sheet named **Downgrade report** to it. The
+imported macro was never saved in `Budget.xlsx`, so the copy does not contain it, even for an
+`.xlsm` workbook.
 
-Whether the copy contains the macro depends on the type of the file:
-
-- **An `.xlsx` file cannot hold macros**, so the copy `Budget (Excel 2016).xlsx` comes out
-  without the macro.
-- **An `.xlsm` file keeps its macros**, so the copy of a workbook such as `Rent.xlsm` contains
-  the macro as well. The macro does no harm there. To remove it, open the copy, press
-  **Alt+F11**, right-click **XlsxDowngrade** and choose **Remove**.
-
-If you want a copy that never contained the macro, import the macro into a new blank workbook
-instead, which **Ctrl+N** creates. Switch back to the workbook you want to convert and run the
-macro from **Alt+F8**, where it is listed as **'Book1'!DowngradeActiveWorkbook**. Close the
-blank workbook without saving afterwards.
+The macro copies the file instead of letting Excel save a copy for a reason. In Excel 2016,
+a save started by a macro writes the built-in Currency and Accounting formats in their US
+form, with negative numbers in brackets, such as `_("Kč"* #,##0.00_);_("Kč"* (#,##0.00);…`.
+A copied file keeps the formats as they were, and the macro saves its changes with Excel's
+own Save command, which keeps them too.
 
 If Excel refuses to run the macro, your organisation's policy probably blocks macros. In this
 case the tool cannot function.

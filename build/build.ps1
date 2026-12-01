@@ -334,9 +334,19 @@ try {
         if (-not $namesOk) { $failed = $true }
         Write-Host ("  {0} no temporary sheet left; Excel's hidden names: {1}" -f ($(if ($namesOk) { 'ok  ' } else { 'FAIL' })), ($saved -join ', '))
 
+        # Currency and Accounting formats: a save started from VBA writes them in their US form
+        # ("_(" spacing, brackets for negative numbers); the copy must keep the sample's formats.
+        $usForms = { param($path) $z = [IO.Compression.ZipFile]::OpenRead($path)
+            try { $r = New-Object IO.StreamReader($z.GetEntry('xl/styles.xml').Open()); $t = $r.ReadToEnd(); $r.Close() } finally { $z.Dispose() }
+            @([regex]::Matches($t, 'formatCode="_\(')).Count }
+        $usBefore = & $usForms $sample; $usAfter = & $usForms $copy
+        $fmtFileOk = ($usAfter -eq $usBefore)
+        if (-not $fmtFileOk) { $failed = $true }
+        Write-Host ("  {0} US-form currency formats in the file: {1} before, {2} after" -f ($(if ($fmtFileOk) { 'ok  ' } else { 'FAIL' })), $usBefore, $usAfter)
+
         # The macro imported into the workbook being converted (the README's main instructions):
-        # an .xlsx copy must come out without the macro, an .xlsm copy keeps it.
-        foreach ($kind in @(@('xlsx', 51, $false), @('xlsm', 52, $true))) {
+        # the copy is made from the file as last saved, so it never contains the imported macro.
+        foreach ($kind in @(@('xlsx', 51, $false), @('xlsm', 52, $false))) {
             $hostPath = Join-Path $tmp "host.$($kind[0])"
             $h = $xl.Workbooks.Add()
             $h.Worksheets.Item(1).Range('A1').Formula = '=1+1'

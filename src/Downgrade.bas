@@ -136,7 +136,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
     Dim target As Workbook, rows As New Collection, stats As RunStats
     Dim copyPath As String, errMsg As String, reportBook As Workbook
     Dim oldScreen As Boolean, oldEvents As Boolean, oldCalc As Long, oldAutoFill As Boolean
-    Dim wasSaved As Boolean, startSheet As Object, oldAlerts As Boolean
+    Dim wasSaved As Boolean, startSheet As Object, copyNote As String
 
     If dryRun Then
         Set target = src
@@ -146,15 +146,7 @@ Private Function RunDowngrade(ByVal src As Workbook, ByVal dryRun As Boolean, _
             Exit Function
         End If
         copyPath = NewCopyPath(src)
-        ' When the macro was imported into an .xlsx, Excel may ask whether to save
-        ' the copy without it; the default answer (yes, without the macro) is right.
-        oldAlerts = Application.DisplayAlerts
-        Application.DisplayAlerts = False
-        On Error Resume Next
-        src.SaveCopyAs copyPath
-        errMsg = Err.Description
-        On Error GoTo 0
-        Application.DisplayAlerts = oldAlerts
+        errMsg = MakeCopy(src, copyPath, copyNote)
         If errMsg <> "" Then
             RunDowngrade = "The copy could not be saved as " & copyPath & ": " & errMsg
             Exit Function
@@ -219,12 +211,13 @@ AfterWork:
     Else
         Application.Calculate
         WriteReport AddReportSheet(target), rows, stats, src, target
-        target.Save
+        SaveWorkbook target
         If Not interactive Then target.Close SaveChanges:=False
         RunDowngrade = "Converted " & stats.Converted & " formula(s); " & stats.Deferred & _
                        " could not be converted; " & stats.Failed & " rejected by Excel." & vbCrLf & _
                        "Saved as: " & copyPath & vbCrLf & _
-                       "Details are on the """ & REPORT_SHEET & """ sheet. The original file was not changed."
+                       "Details are on the """ & REPORT_SHEET & """ sheet. The original file was not changed." & _
+                       IIf(copyNote = "", "", vbCrLf & vbCrLf & copyNote)
     End If
     Exit Function
 
@@ -970,6 +963,59 @@ End Sub
 
 ' ---------------------------------------------------------------------------
 ' Files
+
+' Makes the copy to convert. A save started from VBA writes Excel's built-in
+' Currency and Accounting formats in their US form (brackets for negative
+' numbers) in Excel 2016, so the copy is a plain file copy of the workbook as
+' last saved. Returns "" or the problem; note receives what the user should know.
+Private Function MakeCopy(ByVal src As Workbook, ByVal copyPath As String, ByRef note As String) As String
+    Dim alerts As Boolean
+    note = ""
+    If LCase$(Left$(src.FullName, 4)) <> "http" Then
+        On Error Resume Next
+        CreateObject("Scripting.FileSystemObject").CopyFile src.FullName, copyPath, False
+        If Err.Number = 0 Then
+            ' (Excel marks a workbook from a newer version as changed as soon as it
+            ' recalculates it, so this note may appear without any edit of the user's.)
+            If Not src.Saved Then
+                note = "The copy was made from " & src.Name & " as it was last saved. If you edited " & _
+                       "the workbook without saving, those edits are not in the copy."
+            End If
+            Exit Function
+        End If
+        Err.Clear
+        On Error GoTo 0
+    End If
+    ' Fallback, e.g. for a workbook opened from the web: let Excel save a copy
+    alerts = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    src.SaveCopyAs copyPath
+    MakeCopy = Err.Description
+    On Error GoTo 0
+    Application.DisplayAlerts = alerts
+    If MakeCopy = "" Then
+        note = "Excel saved this copy from a macro. In Excel 2016 this can turn Currency and Accounting " & _
+               "formats into their US form, with negative numbers in brackets."
+    End If
+End Function
+
+' Saves with Excel's own Save command: a save started by VBA itself would write
+' Currency and Accounting formats in their US form (see MakeCopy).
+Private Sub SaveWorkbook(ByVal wb As Workbook)
+    Dim alerts As Boolean
+    alerts = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    wb.Activate
+    Application.CommandBars.ExecuteMso "FileSave"
+    If Err.Number <> 0 Or Not wb.Saved Then
+        Err.Clear
+        wb.Save                    ' fallback; may write the US formats
+    End If
+    On Error GoTo 0
+    Application.DisplayAlerts = alerts
+End Sub
 
 Private Function NewCopyPath(ByVal src As Workbook) As String
     Dim folder As String, k As Long
