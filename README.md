@@ -30,10 +30,19 @@ describes this task.
 
 ## Converting a workbook
 
-Imagine you have an affected workbook, `Budget.xlsx`, and you would like it to work in
-Excel 2013. The macro converts `Budget.xlsx` into a copy that works there. You can run the
-macro in the newer Excel, before you pass the file on, or in the older Excel, where the file
-already does not work properly. The original `Budget.xlsx` stays as it was.
+Imagine you have an affected workbook, `Budget.xlsx`. The macro converts it into a copy that
+works in an older Excel version. You can run the macro in the newer Excel, before you pass the
+file on, or in the older Excel, where the file already does not work properly. The original
+`Budget.xlsx` stays as it was.
+
+The macro has two versions. Choose based on the target Excel version:
+
+- **Excel 2010, 2013, or 2016**: the macro `DowngradeActiveWorkbook` converts the functions
+  that came with Excel 2019 and Microsoft 365. The copy is named `Budget (Excel 2016).xlsx`.
+- **Excel 2007**: the macro `DowngradeTo2007` also converts the functions of Excel 2010 and
+  2013. The copy is named `Budget (Excel 2007).xlsx`.
+
+### Steps common to both macros
 
 1. Download `xlsx-downgrade.bas` from the [Releases](../../releases) page.
 2. Open `Budget.xlsx` in Excel. If you have edited it, save it first: the macro copies the
@@ -41,17 +50,18 @@ already does not work properly. The original `Budget.xlsx` stays as it was.
 3. Press **Alt+F11** to open the VBA editor. In the *Project* pane on the left, click
    **VBAProject (Budget.xlsx)**, then choose **File → Import File...** and pick
    `xlsx-downgrade.bas`. A module named **XlsxDowngrade** appears. Close the VBA editor.
-4. Press **Alt+F8**, choose **DowngradeActiveWorkbook** and click **Run**.
-5. Answer the first question. **Yes** converts a copy. **No** is a dry run, which changes
+4. Press **Alt+F8**.
+5. Choose either **DowngradeActiveWorkbook** (for Excel 2010–2016) or **DowngradeTo2007**
+   (for Excel 2007), and click **Run**.
+6. Answer the first question. **Yes** converts a copy. **No** is a dry run, which changes
    nothing and only produces the report.
-6. Answer the second question with **No**, unless you need the optional task described in
+7. Answer the second question with **No**, unless you need the optional task described in
    [Optional: the same result in every country](#optional-the-same-result-in-every-country).
-7. Close `Budget.xlsx` without saving. The macro was only needed for this one run.
+8. Close `Budget.xlsx` without saving. The macro was only needed for this one run.
 
-The macro copies `Budget.xlsx`, as it was last saved, to `Budget (Excel 2016).xlsx` in the
-same folder. It converts the copy and adds a sheet named **Downgrade report** to it. The
-imported macro was never saved in `Budget.xlsx`, so the copy does not contain it, even for an
-`.xlsm` workbook.
+The macro copies `Budget.xlsx`, as it was last saved, into the same folder. It converts the
+copy and adds a sheet named **Downgrade report** to it. The imported macro was never saved in
+`Budget.xlsx`, so the copy does not contain it, even for an `.xlsm` workbook.
 
 The macro copies the file instead of letting Excel save a copy for a reason. In Excel 2016,
 a save started by a macro writes the built-in Currency and Accounting formats in their US
@@ -82,9 +92,10 @@ a hidden workbook named `PERSONAL.XLSB`. Its macros are therefore available in e
    above.
 3. When you close Excel, answer **Save** to the question about the Personal Macro Workbook.
 
-The macro is then listed in **Alt+F8** as **PERSONAL.XLSB!DowngradeActiveWorkbook**. You can
-add a button for it under **File → Options → Quick Access Toolbar**: choose commands from
-*Macros*, select **PERSONAL.XLSB!DowngradeActiveWorkbook** and click **Add**.
+The macros are then listed in **Alt+F8** as **PERSONAL.XLSB!DowngradeActiveWorkbook** and
+**PERSONAL.XLSB!DowngradeTo2007**. You can add a button for one or both under
+**File → Options → Quick Access Toolbar**: choose commands from *Macros*, select the one you
+use most, and click **Add**.
 
 To update the macro, right-click **XlsxDowngrade** in the VBA editor, choose **Remove** and
 answer *No* to the question about exporting. Then import the new `xlsx-downgrade.bas`.
@@ -193,10 +204,9 @@ An office that still works with Excel 2007 receives `Budget.xlsx`, which uses `S
 but also those that came with Excel 2010 and Excel 2013. Microsoft never added them to
 Excel 2007 by an update.
 
-For such a workbook, run **DowngradeTo2007** instead of **DowngradeActiveWorkbook** in step 4
-of [Converting a workbook](#converting-a-workbook). The macro does everything described above,
-names the copy `Budget (Excel 2007).xlsx`, and also converts the functions of Excel 2010 and
-2013:
+The `DowngradeTo2007` macro also converts the functions of Excel 2010 and 2013. See
+[Converting a workbook](#converting-a-workbook) for the steps. The macro names the copy
+`Budget (Excel 2007).xlsx` and applies these extra conversions:
 
 | In Excel 2010 to 2016 | In the copy for Excel 2007 |
 |---|---|
