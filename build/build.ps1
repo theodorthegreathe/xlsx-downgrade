@@ -176,6 +176,8 @@ try {
         # (Formula instead of Value2: PowerShell's COM binder fails on string Value2)
         $values = [ordered]@{ A1 = '5'; B1 = 'a'; C1 = 'x'; A2 = '2'; B2 = 'b'; A3 = '0'; B3 = 'c'; C3 = 'y' }
         foreach ($k in $values.Keys) { $data.Range($k).Formula = $values[$k] }
+        # the numbers in accounting format: rewriting a formula must not copy it into General cells
+        $data.Range('A1:A3').Style = 'Currency'
         $main = $s.Worksheets.Add()
         $main.Name = 'Main'
         $cases = @(
@@ -234,6 +236,14 @@ try {
         foreach ($c in $cases) {
             if ($c[3]) { $main.Range($c[0]).FormulaArray = $c[1] } else { $main.Range($c[0]).Formula = $c[1] }
         }
+        # Entering the formulas copied the accounting format into them; make them General again
+        $main.Range('A1:B30').ClearFormats()
+        # Same-sheet reference: G2 (General) refers to G1 (accounting); G3 is a General reference
+        $main.Range('G1').Formula = '-1234.5'
+        $main.Range('G1').Style = 'Currency'
+        $main.Range('G2').Formula = '=REPLACE(G1<0,G1,TRUE,0)'      # stand-in for _xlfn.IFS, patched below
+        $main.Range('G3').Formula = '7'
+        $main.Range('G2').ClearFormats()
         # C4: entering =DATE() applies the system short date format (differs per computer)
 
         # Formulas outside cells. HLOOKUP( is a stand-in for _xlfn.IFS(, patched below.
@@ -276,6 +286,12 @@ try {
             Write-Host ("  {0} {1}: {2,-8} {3}" -f ($(if ($ok) { 'ok  ' } else { 'FAIL' })), $c[0], $cell.Text, $shown)
         }
         # formulas outside cells: converted, and still doing their job
+        # number formats: a General cell stays General after its formula is rewritten
+        $g2 = $m.Range('G2')
+        $fmtOk = ($g2.Formula -notmatch 'xlfn') -and ($g2.NumberFormat -eq $m.Range('G3').NumberFormat)
+        if (-not $fmtOk) { $failed = $true }
+        Write-Host ("  {0} number format kept: G2 {1} shows [{2}], format [{3}]" -f ($(if ($fmtOk) { 'ok  ' } else { 'FAIL' })),
+            $g2.Formula, $g2.Text, $g2.NumberFormat)
         $nameDef = $cw.Names.Item('Grade').RefersTo
         $cfDef = $m.Range('D1').FormatConditions.Item(1).Formula1
         $dvDef = $m.Range('E2').Validation.Formula1

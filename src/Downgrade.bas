@@ -3,18 +3,19 @@ Attribute VB_Name = "Downgrade"
 ' xlsx-downgrade - https://github.com/theodorthegreathe/xlsx-downgrade
 ' MIT License
 '
-' Entry point: open the workbook to convert, then Alt+F8 -> DowngradeActiveWorkbook.
+' Entry points: open the workbook to convert, then Alt+F8 ->
+'   DowngradeActiveWorkbook  for Excel 2010, 2013 and 2016
+'   DowngradeTo2007          for Excel 2007
 '
-' Convert:  the workbook is saved as a copy "<name> (Excel 2016).xlsx", formulas
-'           are rewritten in the copy, and a "Downgrade report" sheet is added to it.
-'           The original file is never modified.
+' Convert:  the workbook is saved as a copy "<name> (Excel 2016).xlsx" (or
+'           "(Excel 2007)"), formulas are rewritten in the copy, and a
+'           "Downgrade report" sheet is added to it. The original file is never modified.
 ' Dry run:  nothing is changed; the report opens in a new workbook.
 '
 Option Explicit
 
-Public Const XD_VERSION As String = "0.6.0"
+Public Const XD_VERSION As String = "0.7.0"
 Private Const APP_TITLE As String = "xlsx-downgrade " & XD_VERSION
-Private Const COPY_SUFFIX As String = " (Excel 2016)"
 Private Const REPORT_SHEET As String = "Downgrade report"
 
 ' Locale-dependent cell number formats (as VBA's NumberFormat shows them) and
@@ -23,6 +24,7 @@ Private Const SYSTEM_DATE_FORMATS As String = "m/d/yyyy|m/d/yyyy h:mm|[$-F800]dd
 Private Const FIXED_DATE_FORMATS As String = "yyyy-mm-dd|yyyy-mm-dd hh:mm|yyyy-mm-dd"
 
 Private m_portableRun As Boolean   ' also make the workbook independent of regional settings
+Private m_targetRun As Long        ' TARGET_2010 (Excel 2010-2016) or TARGET_2007
 Private m_translator As Worksheet  ' temporary sheet that translates local formulas to English
 Private Const TRANSLATOR_NAME As String = "xd_translator_tmp"
 
@@ -33,16 +35,28 @@ Private Type RunStats
     Scanned As Long
 End Type
 
+' Converts the active workbook for Excel 2010, 2013 and 2016.
 Public Sub DowngradeActiveWorkbook()
+    RunInteractive TARGET_2010
+End Sub
+
+' Converts the active workbook for Excel 2007: also replaces the functions that
+' came with Excel 2010 and 2013.
+Public Sub DowngradeTo2007()
+    RunInteractive TARGET_2007
+End Sub
+
+Private Sub RunInteractive(ByVal target As Long)
     Dim src As Workbook, answer As VbMsgBoxResult, summary As String
 
+    m_targetRun = target
     Set src = ActiveWorkbook
     If src Is Nothing Then
         MsgBox "Open the workbook you want to convert first.", vbExclamation, APP_TITLE
         Exit Sub
     End If
 
-    answer = MsgBox("Workbook: " & src.Name & vbCrLf & vbCrLf & _
+    answer = MsgBox("Workbook: " & src.Name & vbCrLf & "Target: " & TargetDescription() & vbCrLf & vbCrLf & _
         "Yes" & vbTab & "= convert. A copy named """ & CopyName(src.Name, 0) & """ is created " & _
         "and converted; the original file is not changed." & vbCrLf & vbCrLf & _
         "No" & vbTab & "= dry run. Only a report is produced; nothing is changed." & vbCrLf & vbCrLf & _
@@ -68,11 +82,13 @@ End Sub
 ' Non-interactive variant for automation and tests. Converts (or dry-runs) the
 ' file at path, closes everything it opened and returns a one-line summary.
 Public Function DowngradeFile(ByVal path As String, Optional ByVal dryRun As Boolean = False, _
-                              Optional ByVal portable As Boolean = False) As String
+                              Optional ByVal portable As Boolean = False, _
+                              Optional ByVal target As Long = TARGET_2010) As String
     Dim src As Workbook
     ' never stop with an error dialog: automation runs in a hidden Excel
     On Error GoTo Failed
     m_portableRun = portable
+    m_targetRun = target
     Set src = OpenWithoutEvents(path, True)
     If src Is Nothing Then
         DowngradeFile = "Could not open " & path
@@ -90,9 +106,11 @@ End Function
 ' Non-interactive variant for a workbook that is already open (automation and
 ' tests, e.g. a workbook that contains the macro itself).
 Public Function DowngradeOpenWorkbook(ByVal wb As Workbook, Optional ByVal dryRun As Boolean = False, _
-                                      Optional ByVal portable As Boolean = False) As String
+                                      Optional ByVal portable As Boolean = False, _
+                                      Optional ByVal target As Long = TARGET_2010) As String
     On Error GoTo Failed
     m_portableRun = portable
+    m_targetRun = target
     DowngradeOpenWorkbook = RunDowngrade(wb, dryRun, False)
     Exit Function
 Failed:
@@ -259,9 +277,9 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
         addr = c.Address(False, False)
     End If
     stats.Scanned = stats.Scanned + 1
-    If Not FormulaMightNeedWork(f, m_portableRun) Then Exit Sub
+    If Not FormulaMightNeedWork(f, m_portableRun, m_targetRun) Then Exit Sub
 
-    st = DowngradeFormula(f, nf, note, isArr, m_portableRun)
+    st = DowngradeFormula(f, nf, note, isArr, m_portableRun, m_targetRun)
     If st = DG_UNCHANGED Then Exit Sub
     Dim first As String, ph() As String, rep() As String, problem As String
     If st = DG_CONVERTED And isArr Then
@@ -272,6 +290,14 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
     End If
 
     If st = DG_CONVERTED And doWrite Then
+        ' Entering a formula lets Excel copy the number format of a referenced cell
+        ' into a General cell; the cells keep exactly the formats they had.
+        Dim formats As Collection, cell As Range, k As Long, written As Range
+        Set formats = New Collection
+        If isArr Then Set written = area Else Set written = c
+        For Each cell In written.Cells
+            formats.Add cell.NumberFormat
+        Next
         If isArr Then
             problem = WriteArrayFormula(area, nf)
             If problem <> "" Then
@@ -283,6 +309,13 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
             If Err.Number <> 0 Then problem = Err.Description
             On Error GoTo 0
         End If
+        k = 0
+        On Error Resume Next
+        For Each cell In written.Cells
+            k = k + 1
+            If cell.NumberFormat <> formats(k) Then cell.NumberFormat = formats(k)
+        Next
+        On Error GoTo 0
         If problem <> "" Then
             st = DG_FAILED
             note = "Excel rejected the new formula: " & problem
@@ -341,9 +374,9 @@ Private Sub ProcessNames(ByVal wb As Workbook, ByVal doWrite As Boolean, _
             On Error Resume Next
             f = nm.RefersTo
             On Error GoTo 0
-            If Left$(f, 1) = "=" And FormulaMightNeedWork(f, m_portableRun) Then
+            If Left$(f, 1) = "=" And FormulaMightNeedWork(f, m_portableRun, m_targetRun) Then
                 ' a name is evaluated like an array formula wherever it is used
-                st = DowngradeFormula(f, nf, note, True, m_portableRun)
+                st = DowngradeFormula(f, nf, note, True, m_portableRun, m_targetRun)
                 If st = DG_CONVERTED And doWrite Then
                     problem = ""
                     On Error Resume Next
@@ -646,13 +679,13 @@ Private Function ConvertLocal(ByVal wb As Workbook, ByVal localF As String, ByRe
     eng = "": newLocal = ""
     ConvertLocal = DG_UNCHANGED
     If Left$(localF, 1) <> "=" Then Exit Function
-    If Not FormulaMightNeedWork(localF, m_portableRun) Then Exit Function
+    If Not FormulaMightNeedWork(localF, m_portableRun, m_targetRun) Then Exit Function
     If Not Translate(wb, localF, True, eng) Then
         note = "the formula could not be read (needs a temporary sheet; is the workbook structure protected?)"
         ConvertLocal = DG_DEFERRED
         Exit Function
     End If
-    ConvertLocal = DowngradeFormula(eng, nEng, n, True, m_portableRun)
+    ConvertLocal = DowngradeFormula(eng, nEng, n, True, m_portableRun, m_targetRun)
     If n <> "" Then note = IIf(note = "", "", note & "; ") & n
     If ConvertLocal = DG_CONVERTED Then
         If Not Translate(wb, nEng, False, newLocal) Then
@@ -874,7 +907,7 @@ Private Sub WriteReport(ByVal ws As Worksheet, ByVal rows As Collection, ByRef s
     Dim data() As Variant, i As Long, j As Long, r As Variant
 
     If target Is Nothing Then ws.Name = REPORT_SHEET
-    ws.Range("A1").Value = "xlsx-downgrade " & XD_VERSION & " report"
+    ws.Range("A1").Value = "xlsx-downgrade " & XD_VERSION & " report (target: " & TargetDescription() & ")"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 14
     ws.Range("A2").Value = "Source workbook": ws.Range("B2").Value = "'" & src.FullName
@@ -949,6 +982,20 @@ Private Function NewCopyPath(ByVal src As Workbook) As String
     Loop
 End Function
 
+' The target in copy names: "Excel 2016" or "Excel 2007".
+Private Function TargetName() As String
+    If m_targetRun = TARGET_2007 Then TargetName = "Excel 2007" Else TargetName = "Excel 2016"
+End Function
+
+' The target in questions and in the report.
+Private Function TargetDescription() As String
+    If m_targetRun = TARGET_2007 Then
+        TargetDescription = "Excel 2007"
+    Else
+        TargetDescription = "Excel 2010, 2013 and 2016"
+    End If
+End Function
+
 ' "Book.xlsx" -> "Book (Excel 2016).xlsx", or "Book (Excel 2016) 2.xlsx" for k >= 1
 Private Function CopyName(ByVal fileName As String, ByVal k As Long) As String
     Dim dot As Long, base As String, ext As String
@@ -960,9 +1007,9 @@ Private Function CopyName(ByVal fileName As String, ByVal k As Long) As String
         base = fileName
     End If
     If k = 0 Then
-        CopyName = base & COPY_SUFFIX & ext
+        CopyName = base & " (" & TargetName() & ")" & ext
     Else
-        CopyName = base & COPY_SUFFIX & " " & (k + 1) & ext
+        CopyName = base & " (" & TargetName() & ") " & (k + 1) & ext
     End If
 End Function
 

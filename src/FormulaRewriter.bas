@@ -49,6 +49,42 @@ Private Const UNSUPPORTED As String = "|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|TEXTJOIN
 ' Functions that have a rewrite rule here
 Private Const HANDLED As String = "|IFS|SWITCH|CONCAT|TEXTJOIN|MAXIFS|MINIFS|XLOOKUP|XMATCH|SINGLE|"
 
+' Targets: Excel 2010-2016 (the default) or Excel 2007
+Public Const TARGET_2010 As Long = 2010
+Public Const TARGET_2007 As Long = 2007
+
+' Functions that came with Excel 2010 and Excel 2013 (missing in Excel 2007)
+Private Const NEW_IN_2010 As String = "|AGGREGATE|NETWORKDAYS.INTL|WORKDAY.INTL|CEILING.PRECISE" & _
+    "|FLOOR.PRECISE|ISO.CEILING|BETA.DIST|BETA.INV|BINOM.DIST|BINOM.INV|CHISQ.DIST|CHISQ.DIST.RT" & _
+    "|CHISQ.INV|CHISQ.INV.RT|CHISQ.TEST|CONFIDENCE.NORM|CONFIDENCE.T|COVARIANCE.P|COVARIANCE.S" & _
+    "|ERF.PRECISE|ERFC.PRECISE|EXPON.DIST|F.DIST|F.DIST.RT|F.INV|F.INV.RT|F.TEST|GAMMA.DIST" & _
+    "|GAMMA.INV|GAMMALN.PRECISE|HYPGEOM.DIST|LOGNORM.DIST|LOGNORM.INV|MODE.MULT|MODE.SNGL" & _
+    "|NEGBINOM.DIST|NORM.DIST|NORM.INV|NORM.S.DIST|NORM.S.INV|PERCENTILE.EXC|PERCENTILE.INC" & _
+    "|PERCENTRANK.EXC|PERCENTRANK.INC|POISSON.DIST|QUARTILE.EXC|QUARTILE.INC|RANK.AVG|RANK.EQ" & _
+    "|STDEV.P|STDEV.S|T.DIST|T.DIST.2T|T.DIST.RT|T.INV|T.INV.2T|T.TEST|VAR.P|VAR.S|WEIBULL.DIST|Z.TEST|"
+Private Const NEW_IN_2013 As String = "|ACOT|ACOTH|ARABIC|BASE|BINOM.DIST.RANGE|BITAND|BITLSHIFT" & _
+    "|BITOR|BITRSHIFT|BITXOR|CEILING.MATH|COMBINA|COT|COTH|CSC|CSCH|DAYS|DECIMAL|ENCODEURL|FILTERXML" & _
+    "|FLOOR.MATH|FORMULATEXT|GAMMA|GAUSS|IFNA|IMCOSH|IMCOT|IMCSC|IMCSCH|IMSEC|IMSECH|IMSINH|IMTAN" & _
+    "|ISFORMULA|ISOWEEKNUM|MUNIT|NUMBERVALUE|PDURATION|PERMUTATIONA|PHI|RRI|SEC|SECH|SHEET|SHEETS" & _
+    "|SKEW.P|UNICHAR|UNICODE|WEBSERVICE|XOR|"
+
+' Excel 2010 functions that only got a new name: new=old, with the same arguments
+Private Const RENAMED_2010 As String = "|STDEV.S=STDEV|STDEV.P=STDEVP|VAR.S=VAR|VAR.P=VARP" & _
+    "|MODE.SNGL=MODE|PERCENTILE.INC=PERCENTILE|QUARTILE.INC=QUARTILE|PERCENTRANK.INC=PERCENTRANK" & _
+    "|RANK.EQ=RANK|NORM.DIST=NORMDIST|NORM.INV=NORMINV|NORM.S.INV=NORMSINV|LOGNORM.INV=LOGINV" & _
+    "|BINOM.DIST=BINOMDIST|BINOM.INV=CRITBINOM|EXPON.DIST=EXPONDIST|GAMMA.DIST=GAMMADIST" & _
+    "|GAMMA.INV=GAMMAINV|POISSON.DIST=POISSON|WEIBULL.DIST=WEIBULL|CONFIDENCE.NORM=CONFIDENCE" & _
+    "|COVARIANCE.P=COVAR|CHISQ.DIST.RT=CHIDIST|CHISQ.INV.RT=CHIINV|CHISQ.TEST=CHITEST" & _
+    "|F.DIST.RT=FDIST|F.INV.RT=FINV|F.TEST=FTEST|T.TEST=TTEST|T.INV.2T=TINV|Z.TEST=ZTEST" & _
+    "|GAMMALN.PRECISE=GAMMALN|ERF.PRECISE=ERF|ERFC.PRECISE=ERFC|BETA.INV=BETAINV|"
+
+' Functions from Excel 2010 and 2013 with a formula rule for Excel 2007 (besides the renames)
+Private Const RULES_2007 As String = "|NORM.S.DIST|LOGNORM.DIST|T.DIST.2T|T.DIST.RT|T.DIST|T.INV" & _
+    "|CHISQ.DIST|CHISQ.INV|F.DIST|F.INV|HYPGEOM.DIST|BETA.DIST|NEGBINOM.DIST|RANK.AVG|CONFIDENCE.T" & _
+    "|NETWORKDAYS.INTL|WORKDAY.INTL|CEILING.PRECISE|ISO.CEILING|CEILING.MATH|FLOOR.PRECISE|FLOOR.MATH" & _
+    "|IFNA|XOR|DAYS|ISOWEEKNUM|COT|CSC|SEC|COTH|CSCH|SECH|ACOT|ACOTH|GAUSS|PHI|PDURATION|RRI" & _
+    "|PERMUTATIONA|"
+
 ' Groups of unsupported functions, for the explanation in the report
 Private Const SPILLERS As String = "|FILTER|UNIQUE|SORT|SORTBY|SEQUENCE|RANDARRAY|VSTACK|HSTACK" & _
     "|TOCOL|TOROW|WRAPROWS|WRAPCOLS|TAKE|DROP|CHOOSEROWS|CHOOSECOLS|EXPAND|TEXTSPLIT|GROUPBY" & _
@@ -78,6 +114,7 @@ Private m_rep() As String
 Private m_isArray As Boolean     ' the formula is an array formula (Ctrl+Shift+Enter)
 Private m_callDepth As Long      ' number of function calls enclosing the call being rewritten
 Private m_portable As Boolean    ' also apply the regional-settings rules
+Private m_target As Long         ' TARGET_2010 or TARGET_2007
 Private m_warnings As Collection ' problems that do not block other conversions in the cell
 
 
@@ -87,7 +124,8 @@ Private m_warnings As Collection ' problems that do not block other conversions 
 Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As String, _
                                  ByRef note As String, _
                                  Optional ByVal isArrayFormula As Boolean = False, _
-                                 Optional ByVal portable As Boolean = False) As Long
+                                 Optional ByVal portable As Boolean = False, _
+                                 Optional ByVal target As Long = TARGET_2010) As Long
     Dim toks() As FToken, cnt As Long, body As String, result As String
 
     newFormula = formula
@@ -99,6 +137,7 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
     Set m_warnings = New Collection
     m_isArray = isArrayFormula
     m_portable = portable
+    If target = TARGET_2007 Then m_target = TARGET_2007 Else m_target = TARGET_2010
     m_callDepth = 0
 
     On Error GoTo ParseFailed
@@ -146,9 +185,19 @@ End Function
 
 ' Cheap pre-check, so that ordinary formulas are not parsed at all.
 Public Function FormulaMightNeedWork(ByVal formula As String, _
-                                     Optional ByVal portable As Boolean = False) As Boolean
-    Dim u As String, i As Long
+                                     Optional ByVal portable As Boolean = False, _
+                                     Optional ByVal target As Long = TARGET_2010) As Boolean
+    Dim u As String, i As Long, names07 As Variant
     u = UCase$(formula)
+    If target = TARGET_2007 Then
+        names07 = Split(Mid$(NEW_IN_2010, 2) & Mid$(NEW_IN_2013, 2, Len(NEW_IN_2013) - 2), "|")
+        For i = LBound(names07) To UBound(names07)
+            If InStr(u, names07(i) & "(") > 0 Then
+                FormulaMightNeedWork = True
+                Exit Function
+            End If
+        Next
+    End If
     If portable And (InStr(u, "TEXT(") > 0 Or InStr(u, "FIXED(") > 0 Or InStr(u, "SUBSTITUTE(") > 0) Then
         FormulaMightNeedWork = True
         Exit Function
@@ -262,7 +311,12 @@ Private Function ApplyRule(ByVal name As String, args() As String, ByVal n As Lo
         If m_portable Then ApplyRule = RuleText(name, args, n) Else ApplyRule = RebuildCall(name, args, n)
     Case "SUBSTITUTE"
         If m_portable Then ApplyRule = RuleSubstitute(name, args, n) Else ApplyRule = RebuildCall(name, args, n)
-    Case Else:       ApplyRule = RebuildCall(name, args, n)
+    Case Else
+        If m_target = TARGET_2007 And IsHandled2007(BaseName(name)) Then
+            ApplyRule = Rule2007(name, args, n)
+        Else
+            ApplyRule = RebuildCall(name, args, n)
+        End If
     End Select
 End Function
 
@@ -464,7 +518,9 @@ Private Function RuleMaxMinIfs(ByVal name As String, args() As String, ByVal n A
     Dim r As String, cond As String, crit As String
 
     fn = IIf(isMax, "MAXIFS", "MINIFS")
-    If n < 3 Or (n Mod 2) = 0 Then
+    If m_target = TARGET_2007 Then
+        problem = "not converted for Excel 2007 yet (the conversion uses AGGREGATE, which came with Excel 2010)"
+    ElseIf n < 3 Or (n Mod 2) = 0 Then
         problem = "needs a range and criteria_range/criteria pairs, found " & n & " argument(s)"
     ElseIf TrimWs(args(1)) = "" Then
         problem = "empty range argument"
@@ -709,6 +765,256 @@ Private Function RuleSingle(ByVal name As String, args() As String, ByVal n As L
         Exit Function
     End If
     RuleSingle = x
+End Function
+
+' ---------------------------------------------------------------------------
+' Excel 2007: functions that came with Excel 2010 and Excel 2013
+
+Private Function IsHandled2007(ByVal base As String) As Boolean
+    IsHandled2007 = (Renamed2010(base) <> "" Or InStr(RULES_2007, "|" & base & "|") > 0)
+End Function
+
+' The Excel 2007 name of a function that Excel 2010 only renamed, or "".
+Private Function Renamed2010(ByVal base As String) As String
+    Dim p As Long, q As Long
+    p = InStr(RENAMED_2010, "|" & base & "=")
+    If p = 0 Then Exit Function
+    p = p + Len(base) + 2
+    q = InStr(p, RENAMED_2010, "|")
+    Renamed2010 = Mid$(RENAMED_2010, p, q - p)
+End Function
+
+Private Function Rule2007(ByVal name As String, args() As String, ByVal n As Long) As String
+    Dim base As String, problem As String, out As String, k As Long, terms As String
+    Dim a1 As String, a2 As String, a3 As String, x As String, s As String, w As String
+
+    base = BaseName(name)
+    If Renamed2010(base) <> "" Then
+        Rule2007 = RebuildCall(Renamed2010(base), args, n)
+        Exit Function
+    End If
+    If n >= 1 Then a1 = TrimWs(args(1))
+    If n >= 2 Then a2 = TrimWs(args(2))
+    If n >= 3 Then a3 = TrimWs(args(3))
+    x = Operand(a1)
+
+    Select Case base
+    Case "NORM.S.DIST"                    ' (z, cumulative)
+        problem = ArgCount(n, 2, 2)
+        If problem = "" Then
+            Select Case LiteralBool(a2)
+            Case 1: out = "NORMSDIST(" & a1 & ")"
+            Case 0: out = "EXP(-(" & x & "^2)/2)/SQRT(2*PI())"
+            Case Else: problem = CumulativeProblem()
+            End Select
+        End If
+    Case "LOGNORM.DIST"                   ' (x, mean, sd, cumulative)
+        problem = ArgCount(n, 4, 4)
+        If problem = "" Then
+            If LiteralBool(args(4)) = 1 Then
+                out = "LOGNORMDIST(" & a1 & "," & a2 & "," & a3 & ")"
+            Else
+                problem = OnlyCumulative(True)
+            End If
+        End If
+    Case "T.DIST.2T"                      ' (x, df)
+        problem = ArgCount(n, 2, 2)
+        out = "TDIST(" & a1 & "," & a2 & ",2)"
+    Case "T.DIST.RT"                      ' (x, df): right tail, also for negative x
+        problem = ArgCount(n, 2, 2)
+        If problem = "" Then problem = Repeated(a1)
+        out = "IF(" & x & "<0,1-TDIST(-" & x & "," & a2 & ",1),TDIST(" & x & "," & a2 & ",1))"
+    Case "T.DIST"                         ' (x, df, cumulative): left tail
+        problem = ArgCount(n, 3, 3)
+        If problem = "" Then problem = Repeated(a1)
+        If problem = "" And LiteralBool(a3) <> 1 Then problem = OnlyCumulative(True)
+        out = "IF(" & x & "<0,TDIST(-" & x & "," & a2 & ",1),1-TDIST(" & x & "," & a2 & ",1))"
+    Case "T.INV"                          ' (p, df): left-tailed inverse
+        problem = ArgCount(n, 2, 2)
+        If problem = "" Then problem = Repeated(a1)
+        out = "IF(" & x & "<0.5,-TINV(2*" & x & "," & a2 & "),TINV(2*(1-" & x & ")," & a2 & "))"
+    Case "CHISQ.DIST"                     ' (x, df, cumulative): left tail
+        problem = ArgCount(n, 3, 3)
+        If problem = "" And LiteralBool(a3) <> 1 Then problem = OnlyCumulative(True)
+        out = "1-CHIDIST(" & a1 & "," & a2 & ")"
+    Case "CHISQ.INV"                      ' (p, df): left-tailed inverse
+        problem = ArgCount(n, 2, 2)
+        out = "CHIINV(1-" & x & "," & a2 & ")"
+    Case "F.DIST"                         ' (x, df1, df2, cumulative): left tail
+        problem = ArgCount(n, 4, 4)
+        If problem = "" Then If LiteralBool(args(4)) <> 1 Then problem = OnlyCumulative(True)
+        out = "1-FDIST(" & a1 & "," & a2 & "," & a3 & ")"
+    Case "F.INV"                          ' (p, df1, df2): left-tailed inverse
+        problem = ArgCount(n, 3, 3)
+        out = "FINV(1-" & x & "," & a2 & "," & a3 & ")"
+    Case "HYPGEOM.DIST"                   ' (s, n, M, N, cumulative)
+        problem = ArgCount(n, 5, 5)
+        If problem = "" Then If LiteralBool(args(5)) <> 0 Then problem = OnlyCumulative(False)
+        If problem = "" Then out = "HYPGEOMDIST(" & a1 & "," & a2 & "," & a3 & "," & TrimWs(args(4)) & ")"
+    Case "BETA.DIST"                      ' (x, a, b, cumulative, [A], [B])
+        problem = ArgCount(n, 4, 6)
+        If problem = "" Then If LiteralBool(args(4)) <> 1 Then problem = OnlyCumulative(True)
+        If problem = "" Then
+            out = "BETADIST(" & a1 & "," & a2 & "," & a3
+            For k = 5 To n
+                out = out & "," & TrimWs(args(k))
+            Next
+            out = out & ")"
+        End If
+    Case "NEGBINOM.DIST"                  ' (f, s, p, cumulative)
+        problem = ArgCount(n, 4, 4)
+        If problem = "" Then If LiteralBool(args(4)) <> 0 Then problem = OnlyCumulative(False)
+        out = "NEGBINOMDIST(" & a1 & "," & a2 & "," & a3 & ")"
+    Case "RANK.AVG"                       ' (x, ref, [order]): ties get their average rank
+        problem = ArgCount(n, 2, 3)
+        If problem = "" Then problem = Repeated(a1)
+        out = "RANK(" & a1 & "," & a2 & IIf(n = 3, "," & a3, "") & ")+(COUNTIF(" & a2 & "," & a1 & ")-1)/2"
+    Case "CONFIDENCE.T"                   ' (alpha, sd, size)
+        problem = ArgCount(n, 3, 3)
+        If problem = "" Then problem = Repeated(a3)
+        out = "TINV(" & a1 & "," & Operand(a3) & "-1)*" & Operand(a2) & "/SQRT(" & a3 & ")"
+    Case "NETWORKDAYS.INTL", "WORKDAY.INTL"   ' (start, end/days, [weekend], [holidays])
+        problem = ArgCount(n, 2, 4)
+        If n >= 3 Then w = UCase$(a3)
+        If problem = "" And Not (w = "" Or w = "1" Or w = """0000011""") Then
+            problem = "weekend " & a3 & " is not Saturday and Sunday; Excel 2007 only knows that weekend"
+        End If
+        out = Replace(base, ".INTL", "") & "(" & a1 & "," & a2
+        If n = 4 Then out = out & "," & TrimWs(args(4))      ' (IIf would read args(4) in any case)
+        out = out & ")"
+    Case "CEILING.PRECISE", "ISO.CEILING", "CEILING.MATH", "FLOOR.PRECISE", "FLOOR.MATH"
+        ' (number, [significance], [mode]): rounded up (or down) to a multiple of |significance|
+        problem = ArgCount(n, 1, IIf(Right$(base, 5) = ".MATH", 3, 2))
+        If problem = "" And n = 3 Then
+            If LiteralBool(a3) <> 0 Then problem = "a mode other than 0 is not converted"
+        End If
+        s = a2
+        If Left$(s, 1) = "-" Then s = Mid$(s, 2)
+        If problem = "" And s <> "" And Not IsPlainNumber(s) Then
+            problem = "the significance " & a2 & " is not a number written in the formula"
+        End If
+        If problem = "" Then
+            If s = "" Or s = "1" Then
+                out = IIf(Left$(base, 5) = "FLOOR", "INT(" & a1 & ")", "-INT(-" & x & ")")
+            ElseIf Val(s) = 0 Then
+                out = "0"
+            ElseIf Left$(base, 5) = "FLOOR" Then
+                out = "INT(" & x & "/" & s & ")*" & s
+            Else
+                out = "-INT(-" & x & "/" & s & ")*" & s
+            End If
+        End If
+    Case "IFNA"                           ' (value, value_if_na)
+        problem = ArgCount(n, 2, 2)
+        If problem = "" Then problem = Repeated(a1)
+        out = "IF(ISNA(" & a1 & ")," & a2 & "," & a1 & ")"
+    Case "XOR"                            ' (logical1, ...)
+        If n < 1 Then problem = ArgCount(n, 1, 254)
+        For k = 1 To n
+            If problem = "" Then
+                If MayReturnArrayText(TrimWs(args(k))) Then
+                    problem = "argument " & TrimWs(args(k)) & " may contain several values; only single values are converted"
+                End If
+            End If
+            ' N(): TRUE/FALSE as 1/0 (FALSE<>0 would be TRUE: a logical never equals a number)
+            terms = terms & IIf(k > 1, "+", "") & "(N(" & TrimWs(args(k)) & ")<>0)"
+        Next
+        out = "MOD(" & terms & ",2)=1"
+    Case "DAYS"                           ' (end, start): whole days between the dates
+        problem = ArgCount(n, 2, 2)
+        out = "INT(" & a1 & ")-INT(" & a2 & ")"
+    Case "ISOWEEKNUM"                     ' (date)
+        problem = ArgCount(n, 1, 1)
+        If problem = "" Then problem = Repeated(a1)
+        out = "INT((" & x & "-DATE(YEAR(" & x & "-WEEKDAY(" & x & "-1)+4),1,3)+WEEKDAY(DATE(YEAR(" & _
+              x & "-WEEKDAY(" & x & "-1)+4),1,3))+5)/7)"
+    Case "COT": problem = ArgCount(n, 1, 1): out = "1/TAN(" & a1 & ")"
+    Case "CSC": problem = ArgCount(n, 1, 1): out = "1/SIN(" & a1 & ")"
+    Case "SEC": problem = ArgCount(n, 1, 1): out = "1/COS(" & a1 & ")"
+    Case "COTH": problem = ArgCount(n, 1, 1): out = "1/TANH(" & a1 & ")"
+    Case "CSCH": problem = ArgCount(n, 1, 1): out = "1/SINH(" & a1 & ")"
+    Case "SECH": problem = ArgCount(n, 1, 1): out = "1/COSH(" & a1 & ")"
+    Case "ACOT": problem = ArgCount(n, 1, 1): out = "PI()/2-ATAN(" & a1 & ")"
+    Case "ACOTH"
+        problem = ArgCount(n, 1, 1)
+        If problem = "" Then problem = Repeated(a1)
+        out = "LN((" & x & "+1)/(" & x & "-1))/2"
+    Case "GAUSS": problem = ArgCount(n, 1, 1): out = "NORMSDIST(" & a1 & ")-0.5"
+    Case "PHI": problem = ArgCount(n, 1, 1): out = "EXP(-(" & x & "^2)/2)/SQRT(2*PI())"
+    Case "PDURATION"                      ' (rate, pv, fv)
+        problem = ArgCount(n, 3, 3)
+        out = "(LN(" & a3 & ")-LN(" & a2 & "))/LN(1+" & x & ")"
+    Case "RRI"                            ' (periods, pv, fv)
+        problem = ArgCount(n, 3, 3)
+        out = "(" & Operand(a3) & "/" & Operand(a2) & ")^(1/" & x & ")-1"
+    Case "PERMUTATIONA"                   ' (number, chosen)
+        problem = ArgCount(n, 2, 2)
+        out = "INT(" & a1 & ")^INT(" & a2 & ")"
+    Case Else
+        problem = "no conversion"
+    End Select
+
+    If problem <> "" Then
+        AddReason base & ": " & problem
+        Rule2007 = RebuildCall(name, args, n)
+    Else
+        Rule2007 = out
+    End If
+End Function
+
+Private Function ArgCount(ByVal n As Long, ByVal lo As Long, ByVal hi As Long) As String
+    If n < lo Or n > hi Then
+        If lo = hi Then
+            ArgCount = "needs " & lo & " argument(s), found " & n
+        Else
+            ArgCount = "needs " & lo & " to " & hi & " arguments, found " & n
+        End If
+    End If
+End Function
+
+' An argument that the replacement repeats must not use random functions.
+Private Function Repeated(ByVal arg As String) As String
+    Dim tt() As FToken, cnt As Long, j As Long
+    cnt = Tokenize(arg, tt)
+    For j = 1 To cnt
+        If tt(j).Kind = TK_FUNC Then
+            If InStr(RANDOM_FUNCS, "|" & BaseName(tt(j).Text) & "|") > 0 Then
+                Repeated = "the argument uses " & BaseName(tt(j).Text) & _
+                           ", which would give a different value each time it is repeated"
+                Exit Function
+            End If
+        End If
+    Next
+End Function
+
+' 1 for TRUE (or a non-zero number), 0 for FALSE (or 0), -1 if not written in the formula.
+Private Function LiteralBool(ByVal arg As String) As Long
+    Dim t As String
+    t = UCase$(TrimWs(arg))
+    If t = "TRUE" Then
+        LiteralBool = 1
+    ElseIf t = "FALSE" Then
+        LiteralBool = 0
+    ElseIf IsPlainNumber(t) Then
+        LiteralBool = IIf(Val(t) <> 0, 1, 0)
+    Else
+        LiteralBool = -1
+    End If
+End Function
+
+Private Function CumulativeProblem() As String
+    CumulativeProblem = "the argument cumulative must be TRUE or FALSE written in the formula"
+End Function
+
+Private Function OnlyCumulative(ByVal convertedIsTrue As Boolean) As String
+    OnlyCumulative = "only cumulative " & IIf(convertedIsTrue, "TRUE", "FALSE") & _
+                     " written in the formula has an Excel 2007 equivalent"
+End Function
+
+Private Function MayReturnArrayText(ByVal expr As String) As Boolean
+    Dim tt() As FToken, cnt As Long
+    cnt = Tokenize(expr, tt)
+    MayReturnArrayText = MayReturnArray(tt, cnt)
 End Function
 
 ' ---------------------------------------------------------------------------
@@ -1411,15 +1717,26 @@ Private Sub ReportUnsupported(ByVal body As String)
             If InStr(HANDLED, "|" & base & "|") = 0 Then
                 If InStr(UNSUPPORTED, "|" & base & "|") > 0 Or HasFuturePrefix(tt(j).Text) Then
                     AddReason base & ": " & Explanation(base)
+                ElseIf m_target = TARGET_2007 And Not IsHandled2007(base) Then
+                    If InStr(NEW_IN_2010, "|" & base & "|") > 0 Then
+                        AddReason base & ": came with Excel 2010; Excel 2007 does not have it, and there is no automatic conversion"
+                    ElseIf InStr(NEW_IN_2013, "|" & base & "|") > 0 Then
+                        AddReason base & ": came with Excel 2013; Excel 2007 does not have it, and there is no automatic conversion"
+                    End If
                 End If
             End If
         ElseIf tt(j).Kind = TK_REF Then
             If Right$(tt(j).Text, 1) = "#" Then
-                AddReason tt(j).Text & ": refers to a spilled range; Excel 2016 has no spilling"
+                AddReason tt(j).Text & ": refers to a spilled range; " & TargetExcel() & " has no spilling"
             End If
         End If
     Next
 End Sub
+
+' The target in messages: "Excel 2016" or "Excel 2007".
+Private Function TargetExcel() As String
+    If m_target = TARGET_2007 Then TargetExcel = "Excel 2007" Else TargetExcel = "Excel 2016"
+End Function
 
 ' Why a function is not converted.
 Private Function Explanation(ByVal base As String) As String
@@ -1427,19 +1744,19 @@ Private Function Explanation(ByVal base As String) As String
     key = "|" & base & "|"
     If InStr(SPILLERS, key) > 0 Then
         Explanation = "returns several values that spill into neighbouring cells; " & _
-                      "Excel 2016 cannot spill, so this must be rebuilt by hand"
+                      TargetExcel() & " cannot spill, so this must be rebuilt by hand"
     ElseIf base = "ANCHORARRAY" Then
-        Explanation = "refers to a spilled range (A1#); Excel 2016 has no spilling"
+        Explanation = "refers to a spilled range (A1#); " & TargetExcel() & " has no spilling"
     ElseIf base = "LET" Then
         Explanation = "names defined inside a formula are not converted yet"
     ElseIf InStr(LAMBDAS, key) > 0 Then
-        Explanation = "LAMBDA functions have no equivalent in Excel 2016"
+        Explanation = "LAMBDA functions have no equivalent in " & TargetExcel()
     ElseIf InStr(ONLINE, key) > 0 Then
-        Explanation = "needs an online service or data type that Excel 2016 does not have"
+        Explanation = "needs an online service or data type that " & TargetExcel() & " does not have"
     ElseIf Left$(base, 5) = "REGEX" Then
-        Explanation = "regular expressions are not available in Excel 2016 formulas"
+        Explanation = "regular expressions are not available in " & TargetExcel() & " formulas"
     Else
-        Explanation = "not available in Excel 2016; no automatic conversion"
+        Explanation = "not available in " & TargetExcel() & "; no automatic conversion"
     End If
 End Function
 
