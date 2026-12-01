@@ -115,6 +115,7 @@ Private m_isArray As Boolean     ' the formula is an array formula (Ctrl+Shift+E
 Private m_callDepth As Long      ' number of function calls enclosing the call being rewritten
 Private m_portable As Boolean    ' also apply the regional-settings rules
 Private m_target As Long         ' TARGET_2010 or TARGET_2007
+Private m_needsArray As Boolean  ' the converted formula must be entered as an array formula
 Private m_warnings As Collection ' problems that do not block other conversions in the cell
 
 
@@ -139,11 +140,18 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
     m_portable = portable
     If target = TARGET_2007 Then m_target = TARGET_2007 Else m_target = TARGET_2010
     m_callDepth = 0
+    m_needsArray = False
 
     On Error GoTo ParseFailed
     cnt = Tokenize(body, toks)
     result = RewriteSpan(toks, 1, cnt, True)
     ReportUnsupported result
+    If m_needsArray Then
+        If RestMayReturnArray(toks, cnt) Then
+            AddReason "MAXIFS/MINIFS: for Excel 2007 the cell must become an array formula, which would " & _
+                      "change how the other ranges in this formula are calculated"
+        End If
+    End If
     On Error GoTo 0
 
     ' warnings only block the cell when nothing else changes in it
@@ -181,6 +189,32 @@ Public Function DowngradeFormula(ByVal formula As String, ByRef newFormula As St
 ParseFailed:
     note = "could not parse formula: " & Err.Description
     DowngradeFormula = DG_DEFERRED
+End Function
+
+' True when the formula converted last must be entered as an array formula
+' (Ctrl+Shift+Enter): MAXIFS/MINIFS for Excel 2007 in a normal cell.
+Public Function NeedsArrayEntry() As Boolean
+    NeedsArrayEntry = m_needsArray
+End Function
+
+' True if the formula, without its MAXIFS/MINIFS calls, contains a range where a
+' single value is expected: in an array formula, such a range is no longer
+' reduced to the value in the formula's row or column.
+Private Function RestMayReturnArray(toks() As FToken, ByVal cnt As Long) As Boolean
+    Dim i As Long, rest As String, base As String
+    i = 1
+    Do While i <= cnt
+        base = ""
+        If toks(i).Kind = TK_FUNC Then base = BaseName(toks(i).Text)
+        If base = "MAXIFS" Or base = "MINIFS" Then
+            rest = rest & "0"
+            i = MatchingClose(toks, i + 1, cnt) + 1
+        Else
+            rest = rest & toks(i).Text
+            i = i + 1
+        End If
+    Loop
+    RestMayReturnArray = MayReturnArrayText(rest)
 End Function
 
 ' Cheap pre-check, so that ordinary formulas are not parsed at all.
@@ -518,9 +552,7 @@ Private Function RuleMaxMinIfs(ByVal name As String, args() As String, ByVal n A
     Dim r As String, cond As String, crit As String
 
     fn = IIf(isMax, "MAXIFS", "MINIFS")
-    If m_target = TARGET_2007 Then
-        problem = "not converted for Excel 2007 yet (the conversion uses AGGREGATE, which came with Excel 2010)"
-    ElseIf n < 3 Or (n Mod 2) = 0 Then
+    If n < 3 Or (n Mod 2) = 0 Then
         problem = "needs a range and criteria_range/criteria pairs, found " & n & " argument(s)"
     ElseIf TrimWs(args(1)) = "" Then
         problem = "empty range argument"
@@ -546,7 +578,15 @@ Private Function RuleMaxMinIfs(ByVal name As String, args() As String, ByVal n A
         RuleMaxMinIfs = RebuildCall(name, args, n)
         Exit Function
     End If
-    RuleMaxMinIfs = "IFERROR(AGGREGATE(" & IIf(isMax, 14, 15) & ",6," & m & "/(" & factors & "),1),0)"
+    If m_target = TARGET_2007 Then
+        ' Excel 2007 has no AGGREGATE. MAX(IF(...)) gives 0 without a match, like
+        ' MAXIFS, but must be entered as an array formula in a cell (names and
+        ' rules evaluate arrays anyway).
+        RuleMaxMinIfs = IIf(isMax, "MAX", "MIN") & "(IF(" & factors & "," & m & "))"
+        If Not m_isArray Then m_needsArray = True
+    Else
+        RuleMaxMinIfs = "IFERROR(AGGREGATE(" & IIf(isMax, 14, 15) & ",6," & m & "/(" & factors & "),1),0)"
+    End If
 End Function
 
 ' Condition equivalent to a COUNTIFS-style criterion written in the formula.

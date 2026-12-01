@@ -27,6 +27,8 @@ Private m_portableRun As Boolean   ' also make the workbook independent of regio
 Private m_targetRun As Long        ' TARGET_2010 (Excel 2010-2016) or TARGET_2007
 Private m_translator As Worksheet  ' temporary sheet that translates local formulas to English
 Private Const TRANSLATOR_NAME As String = "xd_translator_tmp"
+Private Const OTHER_SHEET_NOTE As String = "Excel 2007 does not allow this rule to refer to another sheet; " & _
+    "it has to be rebuilt by hand, for example with a defined name"
 
 Private Type RunStats
     Converted As Long
@@ -275,7 +277,12 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
     st = DowngradeFormula(f, nf, note, isArr, m_portableRun, m_targetRun)
     If st = DG_UNCHANGED Then Exit Sub
     Dim first As String, ph() As String, rep() As String, problem As String
-    If st = DG_CONVERTED And isArr Then
+    ' MAXIFS/MINIFS for Excel 2007 turn a normal cell into an array formula
+    Dim makeArray As Boolean
+    makeArray = (st = DG_CONVERTED And Not isArr And NeedsArrayEntry())
+    If makeArray Then note = IIf(note = "", "", note & "; ") & "entered as an array formula (Ctrl+Shift+Enter), " & _
+                             "because Excel 2007 has no AGGREGATE"
+    If st = DG_CONVERTED And (isArr Or makeArray) Then
         If PlanArrayEntry(nf, first, ph, rep) < 0 Then
             st = DG_DEFERRED
             note = "array formula is longer than 255 characters and cannot be split for entry"
@@ -295,6 +302,14 @@ Private Sub ProcessCell(ByVal ws As Worksheet, ByVal c As Range, ByVal doWrite A
             problem = WriteArrayFormula(area, nf)
             If problem <> "" Then
                 If WriteArrayFormula(area, f) <> "" Then problem = problem & " (the original formula could not be restored)"
+            End If
+        ElseIf makeArray Then
+            problem = WriteArrayFormula(c, nf)
+            If problem <> "" Then
+                On Error Resume Next
+                c.Formula = f
+                If Err.Number <> 0 Then problem = problem & " (the original formula could not be restored)"
+                On Error GoTo 0
             End If
         Else
             On Error Resume Next
@@ -417,6 +432,10 @@ Private Sub ProcessConditionalFormats(ByVal wb As Workbook, ByVal doWrite As Boo
                 s1 = ConvertLocal(wb, l1, e1, n1, note)
                 s2 = ConvertLocal(wb, l2, e2, n2, note)
                 st = CombinedStatus(s1, s2)
+                If m_targetRun = TARGET_2007 And OtherSheetRule(ws, l1 & " " & l2) Then
+                    If st = DG_UNCHANGED Then st = DG_DEFERRED
+                    note = IIf(note = "", "", note & "; ") & OTHER_SHEET_NOTE
+                End If
                 If st <> DG_UNCHANGED Then
                     If st = DG_CONVERTED And doWrite Then
                         problem = ""
@@ -504,6 +523,10 @@ Private Sub ProcessOneValidation(ByVal wb As Workbook, ByVal ws As Worksheet, By
     s1 = ConvertLocal(wb, l1, e1, n1, note)
     s2 = ConvertLocal(wb, l2, e2, n2, note)
     st = CombinedStatus(s1, s2)
+    If m_targetRun = TARGET_2007 And OtherSheetRule(ws, l1 & " " & l2) Then
+        If st = DG_UNCHANGED Then st = DG_DEFERRED
+        note = IIf(note = "", "", note & "; ") & OTHER_SHEET_NOTE
+    End If
     If st = DG_UNCHANGED Then Exit Sub
 
     If st = DG_CONVERTED And doWrite Then
@@ -803,6 +826,30 @@ Private Function JoinFormulas(ByVal e1 As String, ByVal e2 As String, ByVal l1 A
     b = OldPart(e2, l2)
     JoinFormulas = a
     If b <> "" Then JoinFormulas = a & "  and  " & b
+End Function
+
+' True if a rule formula refers to a sheet other than ws (Excel 2007 does not
+' allow that in conditional formatting and data validation).
+Private Function OtherSheetRule(ByVal ws As Worksheet, ByVal f As String) As Boolean
+    Dim tt() As FToken, cnt As Long, j As Long, t As String, sheetPart As String
+    On Error GoTo Done
+    cnt = Tokenize(f, tt)
+    For j = 1 To cnt
+        If tt(j).Kind = TK_REF Then
+            t = tt(j).Text
+            If InStrRev(t, "!") > 0 Then
+                sheetPart = Left$(t, InStrRev(t, "!") - 1)
+                If Left$(sheetPart, 1) = "'" And Right$(sheetPart, 1) = "'" Then
+                    sheetPart = Replace(Mid$(sheetPart, 2, Len(sheetPart) - 2), "''", "'")
+                End If
+                If StrComp(sheetPart, ws.Name, vbTextCompare) <> 0 Then
+                    OtherSheetRule = True
+                    Exit Function
+                End If
+            End If
+        End If
+    Next
+Done:
 End Function
 
 Private Function ShortAddress(ByVal addr As String) As String

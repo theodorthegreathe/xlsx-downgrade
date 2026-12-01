@@ -19,6 +19,9 @@ of `XLOOKUP` and `XMATCH`, and the `@` operator. It does so in cells, in defined
 conditional formatting and in data validation. Every other new function is listed in a report,
 together with the reason why the macro could not convert it.
 
+For Excel 2007, which also lacks the functions of Excel 2010 and 2013, a second macro goes one
+step further. [Converting for Excel 2007](#converting-for-excel-2007) describes it.
+
 The macro has a second, optional task. A workbook can give different results on computers
 with different regional settings, for example a date written as `20261113` in Sweden and as
 `pátek1113` in Czechia. On request, the macro rewrites such formulas so that they give the same
@@ -183,6 +186,64 @@ With *if_not_found*, the converted `XLOOKUP` checks for a missing match with
 `IF(ISNA(MATCH(…)))` rather than with `IFERROR`. An error value in the found cell is then
 returned, just as `XLOOKUP` returns it. The price is a second `MATCH`.
 
+## Converting for Excel 2007
+
+An office that still works with Excel 2007 receives `Budget.xlsx`, which uses `STDEV.S`,
+`IFNA` and `MAXIFS`. Excel 2007 lacks not only the functions of Excel 2019 and Microsoft 365,
+but also those that came with Excel 2010 and Excel 2013. Microsoft never added them to
+Excel 2007 by an update.
+
+For such a workbook, run **DowngradeTo2007** instead of **DowngradeActiveWorkbook** in step 4
+of [Converting a workbook](#converting-a-workbook). The macro does everything described above,
+names the copy `Budget (Excel 2007).xlsx`, and also converts the functions of Excel 2010 and
+2013:
+
+| In Excel 2010 to 2016 | In the copy for Excel 2007 |
+|---|---|
+| `STDEV.S(A1:A9)` | `STDEV(A1:A9)` |
+| `PERCENTILE.INC(A1:A9,0.9)` | `PERCENTILE(A1:A9,0.9)` |
+| `NORM.S.DIST(A1,TRUE)` | `NORMSDIST(A1)` |
+| `T.DIST.2T(A1,8)` | `TDIST(A1,8,2)` |
+| `RANK.AVG(A1,A1:A9)` | `RANK(A1,A1:A9)+(COUNTIF(A1:A9,A1)-1)/2` |
+| `IFNA(MATCH(A1,B:B,0),0)` | `IF(ISNA(MATCH(A1,B:B,0)),0,MATCH(A1,B:B,0))` |
+| `DAYS(B1,A1)` | `INT(B1)-INT(A1)` |
+| `CEILING.MATH(A1,0.5)` | `-INT(-A1/0.5)*0.5` |
+| `MAXIFS(C:C,B:B,"Prague")` | `{=MAX(IF(ISNUMBER(C:C)*(B:B="Prague"),C:C))}` |
+
+About forty statistical functions of Excel 2010 only got a new name with a dot, and they go
+back to their old names, so `RANK.EQ` becomes `RANK` and `NORM.DIST` becomes `NORMDIST`.
+Other functions get a formula with the same result. Among them are `T.DIST`, `T.INV`,
+`CHISQ.DIST`, `F.DIST`, `CONFIDENCE.T`, `FLOOR.MATH`, `XOR`, `ISOWEEKNUM`, `GAUSS`, `PHI`,
+`PDURATION`, `RRI`, and `COT` with the other trigonometric functions of Excel 2013.
+`NETWORKDAYS.INTL` and `WORKDAY.INTL` become `NETWORKDAYS` and `WORKDAY` when the weekend is
+Saturday and Sunday. The tests compare each of these conversions with the value of the
+original function, calculated in Excel 2016.
+
+### `MAXIFS` and `MINIFS` as array formulas
+
+For Excel 2010 to 2016, the macro converts `MAXIFS` and `MINIFS` with `AGGREGATE`, which
+Excel 2007 does not have. For Excel 2007 it writes `MAX(IF(…))` instead and enters the cell as
+an array formula, as if with Ctrl+Shift+Enter, so the formula bar shows it in curly braces.
+
+In an array formula, Excel treats every range in the formula as a list of values. If the
+formula also contains another range where a single value is expected, the result could
+change, so the macro reports such a cell instead of converting it. In defined names,
+conditional formatting and data validation, Excel already calculates formulas this way, so
+nothing changes there.
+
+### What stays for Excel 2007
+
+Functions without a reliable equivalent are reported, together with the version they came
+with. Examples are `AGGREGATE`, `PERCENTILE.EXC`, `SHEET` and `FORMULATEXT`, and the density
+forms of distributions, such as `LOGNORM.DIST` with *cumulative* FALSE.
+
+In Excel 2007, a conditional formatting rule or a data validation rule cannot refer to another
+sheet. The macro reports such rules. Rebuilding them, for example with a defined name, changes
+the workbook rather than a formula, so the macro leaves that to you.
+
+So far, the copies for Excel 2007 have been tested in Excel 2016 only, not in Excel 2007
+itself.
+
 ## Optional: the same result in every country
 
 This is a second task of the macro, separate from the conversion for older Excel versions. It
@@ -266,6 +327,9 @@ Done so far:
 - **The same result in every country** (0.5): date formats in `TEXT`, the decimal separator
   in `SUBSTITUTE(FIXED(…))`, and cells in the system date format.
 - **Formulas outside cells** (0.6): defined names, conditional formatting and data validation.
+- **Excel 2007 as a target** (0.7): the macro `DowngradeTo2007`, with the functions of Excel 2010
+  and 2013 and `MAXIFS` and `MINIFS` as array formulas. Currency and Accounting formats now
+  stay as they were (earlier versions turned them into their US form).
 
 Possible next steps:
 
@@ -276,13 +340,9 @@ Possible next steps:
 - **Number formats in `TEXT`**, with an explicit choice of the author's language.
 - **An add-in** (`.xlam`) with its own button, as an alternative to the `.bas` file. This has
   low priority. A downloaded add-in must be unblocked once, and some IT policies block add-ins.
-- **Excel 2007 as a target**, as the last step. Most of it is mechanical. The function names
-  with a dot from Excel 2010 go back to their old names, so `STDEV.S` becomes `STDEV` and
-  `RANK.EQ` becomes `RANK`. Functions from Excel 2013 with a formula equivalent are rewritten,
-  so `IFNA(x,y)` becomes `IF(ISNA(x),y,x)`. Excel 2007 has no `AGGREGATE`, so `MAXIFS` and
-  `MINIFS` would need `MAX(IF(…))` array formulas. Some functions would only be reported, such
-  as `NETWORKDAYS.INTL` with a custom weekend, `FORMULATEXT` and `SHEET`. File features such as
-  slicers, sparklines and new chart types stay out of scope.
+- **More Excel 2007 conversions**, for example the density forms of distributions and
+  `PERCENTILE.EXC`. File features such as slicers, sparklines and new chart types stay out of
+  scope.
 
 ## Development
 
@@ -308,7 +368,7 @@ afterwards. If a build is interrupted, the next build restores the setting.
 | `FormulaLexer.bas` | Splits a formula into tokens, such as strings, quoted sheet names and table references. |
 | `A1Ref.bas` | Reads A1 references and expands ranges into cells. |
 | `FormulaRewriter.bas` | Holds the rewrite rules. It works on formula text only. |
-| `Downgrade.bas` | Holds the macro you run: it makes the copy, converts the formulas and writes the report. |
+| `Downgrade.bas` | Holds the macros you run, `DowngradeActiveWorkbook` and `DowngradeTo2007`: they make the copy, convert the formulas and write the report. |
 | `Tests.bas` | Holds the unit tests, which `RunAllTestsAndShow` runs. |
 
 ## License

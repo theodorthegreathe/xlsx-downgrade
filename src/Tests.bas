@@ -305,6 +305,22 @@ Private Sub TestReadmeExamples()
     DeferredP "=SUBSTITUTE(TEXT(D139,""0,00""),"","",""."")", "decimal separator"
     DeferredP "=SUBSTITUTE(FIXED(D139,2),"","",""."")", "thousands separators"
     DeferredP "=TEXT(A1,""tt:mm"")", "different dates in different languages"
+    ' Converting for Excel 2007
+    Converted07 "=STDEV.S(A1:A9)", "=STDEV(A1:A9)"
+    Converted07 "=PERCENTILE.INC(A1:A9,0.9)", "=PERCENTILE(A1:A9,0.9)"
+    Converted07 "=NORM.S.DIST(A1,TRUE)", "=NORMSDIST(A1)"
+    Converted07 "=T.DIST.2T(A1,8)", "=TDIST(A1,8,2)"
+    Converted07 "=RANK.AVG(A1,A1:A9)", "=RANK(A1,A1:A9)+(COUNTIF(A1:A9,A1)-1)/2"
+    Converted07 "=IFNA(MATCH(A1,B:B,0),0)", "=IF(ISNA(MATCH(A1,B:B,0)),0,MATCH(A1,B:B,0))"
+    Converted07 "=DAYS(B1,A1)", "=INT(B1)-INT(A1)"
+    Converted07 "=CEILING.MATH(A1,0.5)", "=-INT(-A1/0.5)*0.5"
+    Converted07 "=MAXIFS(C:C,B:B,""Prague"")", "=MAX(IF(ISNUMBER(C:C)*(B:B=""Prague""),C:C))"
+    Check "README: MAXIFS for Excel 2007 is entered as an array formula", NeedsArrayEntry()
+    Deferred07 "=AGGREGATE(14,6,A1:A9,1)", "came with Excel 2010"
+    Deferred07 "=PERCENTILE.EXC(A1:A9,0.9)", "came with Excel 2010"
+    Deferred07 "=SHEET()", "came with Excel 2013"
+    Deferred07 "=FORMULATEXT(A1)", "came with Excel 2013"
+    Deferred07 "=LOGNORM.DIST(A1,0,1,FALSE)", "cumulative"
 End Sub
 
 Private Sub TestOther()
@@ -399,7 +415,16 @@ Private Sub Test2007()
     Deferred07 "=CEILING.MATH(A1,B1)", "significance B1"
     Deferred07 "=XOR(A1:A3)", "several values"
     Deferred07 "=IFNA(RAND(),0)", "RAND"
-    Deferred07 "=MAXIFS(A1:A9,B1:B9,""x"")", "Excel 2007"
+    Converted07 "=MAXIFS(A1:A9,B1:B9,""x"")", "=MAX(IF(ISNUMBER(A1:A9)*(B1:B9=""x""),A1:A9))"
+    Check "2007: MAXIFS needs array entry", NeedsArrayEntry()
+    Converted07 "=1+_xlfn.MINIFS(A1:A9,B1:B9,"">2"")*SUM(C1:C9)", _
+                "=1+MIN(IF(ISNUMBER(A1:A9)*ISNUMBER(B1:B9)*(B1:B9>2),A1:A9))*SUM(C1:C9)"
+    Converted07 "=STDEV.S(A1:A9)", "=STDEV(A1:A9)"
+    Check "2007: other functions need no array entry", Not NeedsArrayEntry()
+    Deferred07 "=MAXIFS(A1:A9,B1:B9,""x"")+C1:C9", "array formula"
+    Dim nf As String, note As String, st As Long
+    st = DowngradeFormula("=MAXIFS(A1:A9,B1:B9,""x"")", nf, note, True, False, TARGET_2007)
+    Check "2007: MAXIFS in a name or rule needs no array entry", (st = DG_CONVERTED And Not NeedsArrayEntry())
     Deferred07 "=_xlfn._xlws.FILTER(A1:A9,B1:B9>0)", "Excel 2007 cannot spill"
     Unchanged07 "=STDEV(A1:A9)+IFERROR(A1,0)+SUMIFS(A1:A9,B1:B9,1)"
     Unchanged "=STDEV.S(A1:A9)"                         ' Excel 2010-2016 target: nothing to do
@@ -448,6 +473,24 @@ Private Sub Test2007Values()
         "CSCH(0.7)", "SECH(0.7)", "ACOT(-2)", "ACOTH(3)", "GAUSS(0.8)", "PHI(0.8)", _
         "PDURATION(0.05,100,200)", "RRI(10,100,200)", "PERMUTATIONA(3.7,2)")
         Equivalent07 ws, CStr(f)
+    Next
+
+    ' MAXIFS/MINIFS: Excel 2016 here has no MAXIFS, so the Excel 2007 form is
+    ' compared with the Excel 2010 form (AGGREGATE); text, an error and no match included
+    ws.Range("E1:E10").Value = Application.Transpose(Array("a", "b", "a", "c", "a", "b", "a", "c", "a", "b"))
+    ws.Range("A12").Value = "text"
+    ws.Range("A13").Formula = "=1/0"
+    ws.Range("E12:E13").Value = "a"
+    For Each f In Array("MAXIFS(A1:A13,E1:E13,""a"")", "MINIFS(A1:A13,E1:E13,""a"")", _
+        "MAXIFS(A1:A10,B1:B10,"">2"")", "MINIFS(A1:A10,B1:B10,""<=2.5"",E1:E10,""<>c"")", _
+        "MAXIFS(A1:A10,E1:E10,""zzz"")", "MINIFS(A1:A10,D1:D10,4)")
+        Dim n07 As String, n10 As String, a As Variant, b As Variant
+        DowngradeFormula "=" & f, n07, note, False, False, TARGET_2007
+        DowngradeFormula "=" & f, n10, note, False, False, TARGET_2010
+        a = ws.Evaluate(Mid$(n10, 2))
+        b = ws.Evaluate(Mid$(n07, 2))
+        Check "value for Excel 2007: " & f, (Not IsError(a) And Not IsError(b)) And a = b, _
+              "Excel 2010 form " & CStr(a) & ", Excel 2007 form " & CStr(b) & "  (" & n07 & ")"
     Next
 
     ' ISOWEEKNUM: every day from late 2020 to early 2027 (several year boundaries)
